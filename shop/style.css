@@ -422,7 +422,8 @@ figure > figcaption:last-child {
   line-height: 1.3;
 }
 
-@media (max-width: 880px) {
+/* Match the Wix shop page's tablet and mobile breakpoints. */
+@media (max-width: 1000px) {
   :root {
     --gutter: 24px;
   }
@@ -441,7 +442,7 @@ figure > figcaption:last-child {
   }
 }
 
-@media (max-width: 630px) {
+@media (max-width: 750px) {
   :root {
     --gutter: 18px;
   }
