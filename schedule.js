@@ -123,7 +123,9 @@ function alternatives(now) {
     }
   }
   if (!choices.length) return '';
-  const nearby = choices.sort((a,b)=>a.score-b.score).slice(0,3);
+  // Keep the three closest starts, then use the same coach order as the main list.
+  const nearby = choices.sort((a,b)=>a.score-b.score).slice(0,3)
+    .sort((a,b)=>names.indexOf(a.name)-names.indexOf(b.name) || a.d-b.d || a.s-b.s);
   return '<section class="group nearby"><h3>時間可以調整的話，也可以選</h3>' +
     nearby.map(({name,d,s})=>`<div>${dayTitle(d)}　${name} ${slotButton(name,d,s)}</div>`).join('') + '</section>';
 }
@@ -133,8 +135,8 @@ function listHtml() {
   const grouped = names.filter(n=>grids[n]).map(name => {
     const dates = dayIds.map(d=>({d, slots:times.filter(s=>selected(days,d) && selected(hours,s) &&
       grids[name][d][s] === 'F' && start(d,s)>now)})).filter(o=>o.slots.length);
-    return {name,dates,first:dates.length ? start(dates[0].d,dates[0].slots[0]) : Infinity};
-  }).sort((a,b)=>a.first-b.first);
+    return {name,dates};
+  });
   const found = grouped.filter(o=>o.dates.length);
   const missing = names.length !== grouped.length;
   const empty = !found.length ? `<div class="empty"><h2>${missing?'已載入的課表中沒有符合的時段':'這週沒有符合的時段'}</h2>
@@ -143,16 +145,15 @@ function listHtml() {
   const suggestions = found.length ? '' : alternatives(now);
   const summary = found.length ? `<h2 class="summary">${found.length} 位教練可預約 <small>點選時間申請體驗</small></h2>` : '';
   if (mode === 'coach') {
-    return summary + empty + suggestions + grouped.map(({name,dates},i)=>{
+    return summary + empty + suggestions + grouped.map(({name,dates})=>{
       const first = dates[0];
-      return `<details class="group" ${!i && first?'open':''}><summary>${avatar(name)}<b>${name}</b>
+      return `<details class="group" ${name===found[0]?.name?'open':''}><summary>${avatar(name)}<b>${name}</b>
         <span>${first ? '最快 ' + dayTitle(first.d) + time(first.slots[0]) : '目前條件下無空檔'}</span></summary>
         ${first ? dates.map(o=>row(name,o.d,o.slots,true)).join('') : '<button class="ask" data-match="'+name+'">請協調其他時間 →</button>'}</details>`;
     }).join('');
   }
   return summary + empty + suggestions + dayIds.map(d=>{
-    const rows = found.map(o=>({name:o.name, slots:o.dates.find(a=>a.d===d)?.slots})).filter(o=>o.slots)
-      .sort((a,b)=>a.slots[0]-b.slots[0]);
+    const rows = found.map(o=>({name:o.name, slots:o.dates.find(a=>a.d===d)?.slots})).filter(o=>o.slots);
     return rows.length ? `<section class="group"><h3><b>${date(d)}</b>週${weekdays[d]} <span>${rows.length} 位教練</span></h3>
       ${rows.map(o=>row(o.name,d,o.slots,false)).join('')}</section>` : '';
   }).join('');
