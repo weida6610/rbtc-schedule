@@ -11,7 +11,6 @@ const RBTC_COACH_ROUTER = (() => {
       label: 'Victor 教練',
       slug: 'victor',
       aliases: ['victor', 'Victor'],
-      maxClassesPerDay: 8,
       line: {
         id: 'weida6610',
         url: 'https://line.me/ti/p/XyTQgs3Zlx'
@@ -80,7 +79,7 @@ const RBTC_COACH_ROUTER = (() => {
   }, new Map());
 
   function normalizeToken(value) {
-    return decodeURIComponent(String(value || ''))
+    return String(value || '')
       .trim()
       .replace(/^@/, '')
       .toLowerCase();

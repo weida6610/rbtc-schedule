@@ -5,27 +5,48 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>預約體驗課</title>
   <meta name="description" content="RBTC 狂牛體能訓練中心教練體驗課預約行事曆">
-  <link rel="canonical" href="https://schedule.rbtctw.com/?coach=Victor">
+  <link rel="canonical" href="https://schedule.rbtctw.com/">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=trial2">
 </head>
 <body>
 
-<!-- ── Widget ── -->
-<div id="widget">
-
+<header class="mast">
+  <div class="wrap">
+    <div class="brand"><b>RBTC</b> 狂牛體能訓練中心</div>
+    <a class="line-link" href="https://line.me/R/ti/p/@djt6282z" target="_blank" rel="noopener">官方 LINE ↗</a>
+    <h1>預約體驗課</h1>
+    <p>每堂 60 分鐘，送出申請後由教練與您確認。</p>
+  </div>
+</header>
+<main class="wrap" id="widget">
   <div id="widget-header">
-    <div id="coach-name">教練行事曆</div>
+    <nav id="modes" aria-label="查看方式">
+      <button data-mode="time">依時間找</button>
+      <button data-mode="coach">各教練空檔</button>
+      <button data-mode="grid">個人課表</button>
+    </nav>
     <div id="week-nav">
-      <button class="nav-btn" id="btn-prev">‹</button>
-      <span id="week-label">載入中</span>
-      <button class="nav-btn" id="btn-next">›</button>
+      <button class="nav-btn" id="btn-prev" aria-label="上一週">‹</button>
+      <span id="week-label"></span>
+      <button class="nav-btn" id="btn-next" aria-label="下一週">›</button>
     </div>
   </div>
-
-  <nav id="coach-switcher" aria-label="選擇教練"></nav>
-
+  <section id="filters" aria-label="時段篩選">
+    <div class="filter-heading"><strong>哪幾天方便？</strong> 可複選，未選代表不限<button id="clear">清除篩選</button></div>
+    <div id="days"></div>
+    <div id="periods" aria-label="上課開始時間"></div>
+    <div id="exact" hidden></div>
+  </section>
+  <nav id="coach-switcher" aria-label="選擇教練" hidden></nav>
+  <aside id="need">
+    <div><strong>找不到適合的時間？</strong><p>留下需求，讓教練協調時段。</p></div>
+    <button data-match>請教練幫我安排 →</button>
+  </aside>
+  <div id="loading" role="status"></div>
+  <section id="results" aria-label="可預約時段"></section>
+  <section id="personal" hidden>
   <section id="victor-pricing" aria-labelledby="victor-pricing-title" hidden>
     <h2 id="victor-pricing-title">指定 Victor 教練｜課程費用</h2>
     <dl class="coach-pricing-options">
@@ -48,54 +69,62 @@
     <div id="calendar-grid"><div class="grid-msg">載入中…</div></div>
   </div>
 
-</div>
-
+  </section>
+</main>
 
 <!-- ── Modal ── -->
 <div id="modal-overlay">
-  <div id="modal">
+  <div id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabindex="-1">
 
     <div class="modal-handle"></div>
     <div id="modal-header">
-      <div id="modal-title">體驗課預約</div>
+      <button class="x" aria-label="關閉" onclick="closeModal()">×</button><div id="modal-title">體驗課預約</div>
       <div id="modal-datetime"></div>
     </div>
 
     <!-- 預約表單 -->
     <div id="modal-booking">
       <div id="booking-form-inner">
-
-        <div class="form-section">
-          <div class="form-label">姓名 <span class="required">*</span></div>
-          <input id="f-name" type="text" class="form-input" placeholder="請輸入您的姓名" autocomplete="name">
+        <div id="match-fields" hidden>
+          <label class="form-label" for="preference">希望上課的時間（可填多個） *</label>
+          <textarea id="preference" class="form-input" rows="3" maxlength="600" placeholder="例如週二、四晚上 7 點後，週六上午也可以"></textarea>
+          <label class="form-label" for="preferred">偏好教練</label>
+          <select id="preferred" class="form-select"><option value="">都可以，時間優先</option></select>
+          <p class="form-hint">請留下電話或 LINE，方便教練聯絡您。實際時段需再確認。</p>
         </div>
 
         <div class="form-section">
-          <div class="form-label">電話 <span class="required">*</span></div>
-          <input id="f-phone" type="tel" class="form-input" placeholder="0912-xxx-xxx" autocomplete="tel">
+          <label class="form-label" for="f-name">姓名 <span class="required">*</span></label>
+          <input id="f-name" maxlength="60" type="text" class="form-input" placeholder="請輸入您的姓名" autocomplete="name">
         </div>
 
         <div class="form-section">
-          <div class="form-label">LINE ID <span class="required">*</span></div>
-          <input id="f-line" type="text" class="form-input" placeholder="請輸入 LINE ID 或貼上好友連結">
-          <div class="form-hint">請留下 LINE 聯絡方式；送出後也請主動加入教練 LINE 以確認預約詳情。</div>
+          <label class="form-label" for="f-phone">電話 <span class="book-only required">*</span></label>
+          <input id="f-phone" maxlength="30" type="tel" class="form-input" placeholder="0912-xxx-xxx" autocomplete="tel">
         </div>
 
+        <div class="form-section">
+          <label class="form-label" for="f-line">LINE ID <span class="book-only required">*</span></label>
+          <input id="f-line" maxlength="180" type="text" class="form-input" placeholder="請輸入 LINE ID 或貼上好友連結">
+          <div class="form-hint book-only">請留下 LINE 聯絡方式；送出後也請主動加入教練 LINE 以確認預約詳情。</div>
+        </div>
+
+        <div class="book-only">
         <div class="form-divider">讓我們更了解您</div>
 
         <div class="form-section">
-          <div class="form-label">是否有舊傷或日常痠緊痛？</div>
+          <label class="form-label" for="f-injury">是否有舊傷或日常痠緊痛？</label>
           <select id="f-injury" class="form-select" onchange="toggleInjury()">
             <option value="否">沒有</option>
             <option value="有">有</option>
           </select>
           <div id="f-inj-wrap" style="display:none" class="detail-input">
-            <input id="f-inj-detail" type="text" class="form-input" placeholder="請簡述部位或狀況（例：右肩夾擠、腰椎）">
+            <input id="f-inj-detail" maxlength="180" type="text" class="form-input" placeholder="請簡述部位或狀況（例：右肩夾擠、腰椎）">
           </div>
         </div>
 
         <div class="form-section">
-          <div class="form-label">是否曾接觸過肌力訓練？</div>
+          <label class="form-label" for="f-strength">是否曾接觸過肌力訓練？</label>
           <select id="f-strength" class="form-select">
             <option value="否">沒有</option>
             <option value="有">有</option>
@@ -103,36 +132,38 @@
         </div>
 
         <div class="form-section">
-          <div class="form-label">平時有運動習慣嗎？</div>
+          <label class="form-label" for="f-exercise">平時有運動習慣嗎？</label>
           <select id="f-exercise" class="form-select" onchange="toggleExercise()">
             <option value="無">沒有</option>
             <option value="有">有</option>
           </select>
           <div id="f-ex-wrap" style="display:none" class="detail-input">
-            <input id="f-ex-detail" type="text" class="form-input" placeholder="什麼運動呢？（例：慢跑、籃球、瑜珈）">
+            <input id="f-ex-detail" maxlength="180" type="text" class="form-input" placeholder="什麼運動呢？（例：慢跑、籃球、瑜珈）">
           </div>
         </div>
 
         <div class="form-section">
           <div class="form-label">運動目標？（可複選）</div>
           <div class="goal-chips">
-            <div class="goal-chip" data-value="增肌"          onclick="toggleGoalChip(this)">增肌</div>
-            <div class="goal-chip" data-value="減脂"          onclick="toggleGoalChip(this)">減脂</div>
-            <div class="goal-chip" data-value="改善體態"      onclick="toggleGoalChip(this)">改善體態</div>
-            <div class="goal-chip" data-value="提升運動表現"  onclick="toggleGoalChip(this)">提升運動表現</div>
-            <div class="goal-chip" data-value="復健/改善痠痛" onclick="toggleGoalChip(this)">復健/改善痠痛</div>
-            <div class="goal-chip" data-value="其他"          onclick="toggleGoalChip(this)">其他</div>
+            <button type="button" class="goal-chip" data-value="增肌"          onclick="toggleGoalChip(this)">增肌</button>
+            <button type="button" class="goal-chip" data-value="減脂"          onclick="toggleGoalChip(this)">減脂</button>
+            <button type="button" class="goal-chip" data-value="改善體態"      onclick="toggleGoalChip(this)">改善體態</button>
+            <button type="button" class="goal-chip" data-value="提升運動表現"  onclick="toggleGoalChip(this)">提升運動表現</button>
+            <button type="button" class="goal-chip" data-value="復健/改善痠痛" onclick="toggleGoalChip(this)">復健/改善痠痛</button>
+            <button type="button" class="goal-chip" data-value="其他"          onclick="toggleGoalChip(this)">其他</button>
           </div>
-          <input id="f-goal-other" type="text" class="form-input detail-input" placeholder="其他目標（選填）">
+          <input id="f-goal-other" maxlength="180" type="text" class="form-input detail-input" placeholder="其他目標（選填）">
         </div>
 
+        </div>
         <div class="form-section">
-          <div class="form-label">備註（選填）</div>
-          <textarea id="f-notes" class="form-input form-textarea" placeholder="有任何想讓教練提前知道的事嗎？"></textarea>
+          <label class="form-label" for="f-notes">備註（選填）</label>
+          <textarea id="f-notes" maxlength="400" class="form-input form-textarea" placeholder="有任何想讓教練提前知道的事嗎？"></textarea>
         </div>
 
-        <div id="booking-error" class="error-msg"></div>
-        <input type="hidden" id="f-datetime">
+        <p class="form-hint">資料將提供給 RBTC 教練團隊，用於安排體驗課及聯繫。</p>
+        <div id="booking-error" class="error-msg" role="alert"></div>
+        <a class="help" target="_blank" rel="noopener" href="https://line.me/R/ti/p/@djt6282z" hidden>聯繫官方 LINE ↗</a>
 
         <button id="btn-submit" class="btn-submit" onclick="submitBooking()">送出預約</button>
         <button class="btn-cancel" onclick="closeModal()">取消</button>
@@ -170,28 +201,9 @@
 
     </div><!-- /modal-booking -->
 
-    <!-- 非工作時間聯繫 -->
-    <div id="modal-contact" style="display:none">
-      <div class="contact-body">
-        <div class="contact-icon">🕐</div>
-        <div class="contact-title">此時段為非工作時間</div>
-        <div class="contact-msg">
-          若您希望預約此時段，或有其他課程相關問題，<br>
-          歡迎透過官方 LINE 聯繫我們，將有專人為您服務！
-        </div>
-        <a id="btn-line" href="#" target="_blank" class="btn-line" rel="noopener">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" style="flex-shrink:0">
-            <path d="M19.365 9.863c.349 0 .63.285.63.631 0 .345-.281.63-.63.63H17.61v1.125h1.755c.349 0 .63.283.63.63 0 .344-.281.629-.63.629h-2.386c-.345 0-.627-.285-.627-.629V8.108c0-.345.282-.63.627-.63h2.386c.349 0 .63.285.63.63 0 .349-.281.63-.63.63H17.61v1.125h1.755zm-3.855 3.016c0 .27-.174.51-.432.596-.064.021-.133.031-.199.031-.211 0-.391-.09-.51-.25l-2.443-3.317v2.94c0 .344-.279.629-.631.629-.346 0-.626-.285-.626-.629V8.108c0-.27.173-.51.43-.595.06-.023.136-.033.194-.033.195 0 .375.104.495.254l2.462 3.33V8.108c0-.345.282-.63.63-.63.345 0 .63.285.63.63v4.771zm-5.741 0c0 .344-.282.629-.631.629-.345 0-.627-.285-.627-.629V8.108c0-.345.282-.63.627-.63.349 0 .631.285.631.63v4.771zm-2.466.629H4.917c-.345 0-.63-.285-.63-.629V8.108c0-.345.285-.63.63-.63.348 0 .63.285.63.63v4.141h1.756c.348 0 .629.283.629.63 0 .344-.281.629-.629.629M24 10.314C24 4.943 18.615.572 12 .572S0 4.943 0 10.314c0 4.811 4.27 8.842 10.035 9.608.391.082.923.258 1.058.59.12.301.079.766.038 1.08l-.164 1.02c-.045.301-.24 1.186 1.049.645 1.291-.539 6.916-4.078 9.436-6.975C23.176 14.393 24 12.458 24 10.314"/>
-          </svg>
-          官方 LINE 聯繫
-        </a>
-        <button class="btn-cancel" style="margin-top:8px" onclick="closeModal()">關閉</button>
-      </div>
-    </div><!-- /modal-contact -->
-
   </div><!-- /modal -->
 </div><!-- /modal-overlay -->
-<script src="coach-router.js"></script>
-<script src="schedule.js"></script>
+<script src="coach-router.js?v=trial2"></script>
+<script src="schedule.js?v=trial2"></script>
 </body>
 </html>

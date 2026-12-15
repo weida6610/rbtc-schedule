@@ -51,8 +51,6 @@ const COACHES = {
   }
 };
 
-const TG_BOT_TOKEN     = '8724846224:AAEdQXHVMpO352x-JAduOQoc3BMuEY7WEHA';
-const TG_GROUP_CHAT_ID = '-5123933467';
 const EVENTS_CACHE_SECONDS = 45;
 
 // ▲▲▲ 設定區結束 ▲▲▲
@@ -61,41 +59,67 @@ const EVENTS_CACHE_SECONDS = 45;
 // ============================================================
 // 主入口
 // ============================================================
-function doGet(e) {
-  const params   = e.parameter || {};
-  const action   = params.action   || 'events';
-  const callback = params.callback || '';
-
-  let result;
-  if      (action === 'events') result = getCoachEvents(params.coach || '', parseInt(params.week || '0'));
-  else if (action === 'book')   result = handleBooking(params);
-  else                           result = { status: 'ok' };
-
-  const json = JSON.stringify(result);
-  if (callback) {
-    return ContentService.createTextOutput(`${callback}(${json})`)
+function output(data, callback) {
+  const json = JSON.stringify(data);
+  if (callback && /^rbtcCb_[a-zA-Z0-9_]{1,80}$/.test(callback)) {
+    return ContentService.createTextOutput(callback + '(' + json + ')')
       .setMimeType(ContentService.MimeType.JAVASCRIPT);
   }
-  return ContentService.createTextOutput(json)
-    .setMimeType(ContentService.MimeType.JSON);
+  return ContentService.createTextOutput(json).setMimeType(ContentService.MimeType.JSON);
 }
 
+function doGet(e) {
+  const p = e.parameter || {};
+  const week = Number(p.week || 0);
+  let result = { status: 'error', code: 'invalid' };
+  if (p.action === 'receipt' && validId(p.id)) {
+    const value = PropertiesService.getScriptProperties().getProperty('trial:' + p.id);
+    result = value ? receipt(p.id, JSON.parse(value)) : { status: 'unknown' };
+  } else if (Number.isInteger(week) && week >= 0 && week <= 3) {
+    if (p.action === 'availability') {
+      const coaches = {};
+      const monday = weekStart(week);
+      for (const name of Object.keys(COACHES)) {
+        const data = getCoachEvents(name, week);
+        coaches[name] = data.error || data.weekStart !== monday.getTime() ? null : buildGrid(data);
+      }
+      result = { weekStart: monday.getTime(), coaches };
+    } else if ((!p.action || p.action === 'events') && isCoach(p.coach)) {
+      result = getCoachEvents(p.coach, week);
+    }
+  }
+  return output(result, p.callback);
+}
+
+function doPost(e) {
+  try {
+    return output(handleBooking(e.parameter || {}));
+  } catch (_) {
+    return output({status:'unknown'});
+  }
+}
+
+function isCoach(name) {
+  return Object.prototype.hasOwnProperty.call(COACHES, name);
+}
+
+function weekStart(offset) {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - (d.getDay() + 6) % 7 + offset * 7);
+  return d;
+}
 
 // ============================================================
 // 讀取教練行事曆
 // ============================================================
-function getCoachEvents(coachName, weekOffset) {
+function getCoachEvents(coachName, weekOffset, fresh) {
   const coach      = COACHES[coachName];
   const shiftConf  = COACH_SHIFTS[coachName];
   if (!coach) return { error: '找不到教練：' + coachName, events: [] };
 
   try {
-    const now    = new Date();
-    const dow    = now.getDay();
-    const monday = new Date(now);
-    monday.setDate(now.getDate() - (dow === 0 ? 6 : dow - 1) + weekOffset * 7);
-    monday.setHours(0, 0, 0, 0);
-
+    const monday = weekStart(weekOffset);
     const sunday = new Date(monday);
     sunday.setDate(monday.getDate() + 6);
     sunday.setHours(23, 59, 59, 999);
@@ -105,7 +129,7 @@ function getCoachEvents(coachName, weekOffset) {
     let cache = null;
     try {
       cache = CacheService.getScriptCache();
-      const cached = cache.get(cacheKey);
+      const cached = !fresh && cache.get(cacheKey);
       if (cached) return JSON.parse(cached);
     } catch (cacheErr) {
       Logger.log('events cache read skipped: ' + cacheErr.message);
@@ -232,57 +256,155 @@ function parseTimeToHour(hourText, minuteText) {
 }
 
 
-// ============================================================
-// 處理預約 → 送 Telegram
-// ============================================================
-function handleBooking(p) {
+// Weekly grid in Taipei time. Each cell describes a potential 60-minute start.
+// F free, B busy, O off, N outside shift, P past, L daily limit, S too short.
+const DAY_MS = 86400000;
+const HALF_HOUR = 1800000;
+
+function buildGrid(data) {
+  const now = Date.now();
+  return Array.from({length:7}, (_, day) => {
+    const midnight = data.weekStart + day * DAY_MS;
+    const shift = data.shifts[day];
+    if (!shift || data.dayOffs.includes(day)) return 'O'.repeat(28);
+    const events = data.events.filter(ev => ev.end > midnight && ev.start < midnight + DAY_MS);
+    const full = data.coach === 'Victor' && events.filter(ev => ev.start >= midnight).length >= 8;
+    let row = '';
+    for (let slot = 0; slot < 28; slot++) {
+      const hour = 9 + slot / 2;
+      const t = midnight + hour * 3600000;
+      const busy = n => events.some(ev => ev.start < t + n * HALF_HOUR && ev.end > t);
+      if (busy(1)) row += 'B';
+      else if (hour < shift[0] || hour >= shift[1]) row += 'N';
+      else if (t <= now) row += 'P';
+      else if (full) row += 'L';
+      else if (hour + 1 > Math.min(23, shift[1]) || busy(2)) row += 'S';
+      else row += 'F';
+    }
+    return row;
+  });
+}
+
+function checkStart(coach, start) {
+  const delta = start - weekStart(0).getTime();
+  const week = Math.floor(delta / (7 * DAY_MS));
+  const day = Math.floor(delta / DAY_MS) % 7;
+  const slot = (delta % DAY_MS) / HALF_HOUR - 18;
+  if (week < 0 || week > 3 || start <= Date.now() || !Number.isInteger(slot) || slot < 0 || slot > 26) return 'unavailable';
+  const data = getCoachEvents(coach, week, true);
+  if (data.error || data.weekStart + day * DAY_MS + (slot + 18) * HALF_HOUR !== start) return 'calendar';
+  return buildGrid(data)[day][slot] === 'F' ? '' : 'unavailable';
+}
+
+function validId(id) {
+  return /^[a-f0-9]{32}$/.test(String(id || ''));
+}
+
+function bookingInput(p) {
+  if (!validId(p.id) || !['book','match'].includes(p.action)) return null;
+  const match = p.action === 'match';
+  const limits = {name:60, phone:30, lineId:180, coach:16, notes:400};
+  if (match) limits.preference = 600;
+  else Object.assign(limits, {start:13, injury:2, injuryDetail:180, strength:2, exercise:2, exDetail:180, goal:240});
+  const v = {action:p.action};
+  for (const k of Object.keys(limits)) {
+    const field = String(p[k] || '').trim();
+    if (field.length > limits[k]) return null;
+    v[k] = field.replace(/[\r\n]+/g, ' ');
+  }
+  if (!v.name || (v.coach && !isCoach(v.coach))) return null;
+  if (v.phone && !/^\+?[\d ()-]+$/.test(v.phone)) return null;
+  if (v.phone && v.phone.replace(/\D/g,'').length < 8) return null;
+  if (match) return (v.lineId || v.phone) && v.preference ? v : null;
+  return v.phone && v.lineId && v.coach && /^\d{13}$/.test(v.start) ? v : null;
+}
+
+function messageFor(v, id) {
+  const match = v.action === 'match';
+  const lines = [
+    (match ? '🙋 體驗課｜請協調時段' : '📅 體驗課｜預約申請') + ' #' + id.slice(0,8),
+    '姓名：' + v.name, '電話：' + (v.phone || '未留'), 'LINE：' + (v.lineId || '未留')
+  ];
+  if (match) {
+    lines.push('偏好教練：' + (v.coach || '皆可'), '希望時間：' + v.preference,
+      '能調整時間的教練請先在群組回覆接洽，再聯絡客人。');
+  } else {
+    lines.push('教練：' + v.coach, '時間：' + Utilities.formatDate(new Date(Number(v.start)), TZ, 'yyyy/MM/dd HH:mm') + '（60 分鐘）',
+      '舊傷／痠痛：' + (v.injury === '有' ? '有 ' + v.injuryDetail : '無'),
+      '肌力訓練經驗：' + v.strength, '運動習慣：' + (v.exercise === '有' ? '有 ' + v.exDetail : '無'),
+      '目標：' + (v.goal || '未填寫'));
+  }
+  if (v.notes) lines.push('備註：' + v.notes);
+  return lines.join('\n');
+}
+
+// An interrupted request may already have reached Telegram. Only retry explicit rejections.
+function sendTelegram(token, target, text) {
   try {
-    const coachName = p.coach    || '';
-    const name      = p.name     || '';
-    const phone     = p.phone    || '';
-    const lineId    = p.lineId   || '';
-    const datetime  = p.datetime || '';
-    const injury    = p.injury   || '否';
-    const injDetail = p.injuryDetail || '';
-    const strength  = p.strength || '否';
-    const exercise  = p.exercise || '無';
-    const exDetail  = p.exDetail || '';
-    const goal      = p.goal     || '未填寫';
-    const notes     = p.notes    || '';
-
-    const injuryText   = injury   === '有' ? `有（${injDetail}）` : '無';
-    const exerciseText = exercise === '有' ? `有（${exDetail}）`  : '無';
-
-    const msg =
-      `📅 <b>新體驗課預約</b>\n\n` +
-      `👤 ${name}・${phone}\n` +
-      `💬 LINE：${lineId || '未填寫'}\n` +
-      `🏋️ 預約教練：${coachName}\n` +
-      `📆 時間：${datetime}\n\n` +
-      `🩹 舊傷/痠緊痛：${injuryText}\n` +
-      `💪 肌力訓練經驗：${strength}\n` +
-      `🏃 運動習慣：${exerciseText}\n` +
-      `🎯 目標：${goal}` +
-      (notes ? `\n\n💬 備註：${notes}` : '');
-
-    const coach   = COACHES[coachName];
-    const targets = new Set();
-    if (TG_GROUP_CHAT_ID) targets.add(TG_GROUP_CHAT_ID);
-    if (coach && coach.chatId) targets.add(coach.chatId);
-
-    const tgUrl = `https://api.telegram.org/bot${TG_BOT_TOKEN}/sendMessage`;
-    targets.forEach(chatId => {
-      const resp = UrlFetchApp.fetch(tgUrl, {
-        method: 'post', contentType: 'application/json',
-        payload: JSON.stringify({ chat_id: chatId, text: msg, parse_mode: 'HTML' }),
-        muteHttpExceptions: true
-      });
-      Logger.log(`TG → ${chatId} : ${resp.getResponseCode()} ${resp.getContentText()}`);
+    const response = UrlFetchApp.fetch('https://api.telegram.org/bot' + token + '/sendMessage', {
+      method:'post', contentType:'application/json', muteHttpExceptions:true,
+      payload:JSON.stringify({chat_id:target, text, disable_web_page_preview:true})
     });
+    const data = JSON.parse(response.getContentText());
+    if (data.ok === false) return 'failed';
+    const msg = data.result;
+    return response.getResponseCode() === 200 && data.ok === true && msg &&
+      Number.isInteger(msg.message_id) && msg.message_id > 0 && msg.chat &&
+      String(msg.chat.id) === String(target) ? 'sent' : 'unknown';
+  } catch (_) {
+    return 'unknown';
+  }
+}
 
-    return { status: 'ok' };
-  } catch (err) {
-    Logger.log('handleBooking error: ' + err.message);
-    return { status: 'error', msg: err.message };
+function receipt(id, r) {
+  let status = 'unknown';
+  if (r.group === 'sent') status = ['sent','skip'].includes(r.coach) ? 'ok' : 'partial';
+  else if (r.group === 'failed') status = 'error';
+  return {id, status, group:r.group, coach:r.coach};
+}
+
+function handleBooking(p) {
+  const v = bookingInput(p);
+  if (!v) return {status:'error',code:'invalid'};
+  const props = PropertiesService.getScriptProperties();
+  const token = props.getProperty('TG_BOT_TOKEN');
+  const group = props.getProperty('TG_GROUP_CHAT_ID');
+  if (!token || !group) return {status:'error',code:'config'};
+  const target = v.action === 'book' && COACHES[v.coach].chatId;
+  const key = 'trial:' + p.id;
+  const hash = Utilities.base64EncodeWebSafe(Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256, JSON.stringify(v), Utilities.Charset.UTF_8));
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return {status:'unknown'};
+  try {
+    const saved = props.getProperty(key);
+    const r = saved ? JSON.parse(saved) : {time:Date.now(), hash, group:'failed',
+      coach:target && target !== group ? 'failed' : 'skip'};
+    if (r.hash !== hash) return {status:'error',code:'conflict'};
+    if (r.group === 'unknown' || (r.group === 'sent' && r.coach !== 'failed')) return receipt(p.id, r);
+    if (r.group !== 'sent' && v.action === 'book') {
+      const code = checkStart(v.coach, Number(v.start));
+      if (code) return {status:'error',code};
+    }
+    if (!saved) {
+      // Keep only a digest and delivery states. No contact or health data in receipts.
+      const entries = props.getProperties();
+      for (const k of Object.keys(entries)) {
+        if (/^trial:[a-f0-9]{32}$/.test(k) && JSON.parse(entries[k]).time < Date.now() - 7 * DAY_MS) props.deleteProperty(k);
+      }
+    }
+    const text = messageFor(v, p.id);
+    function deliver(channel, dest) {
+      r[channel] = 'unknown';
+      props.setProperty(key, JSON.stringify(r));
+      r[channel] = sendTelegram(token, dest, text);
+      props.setProperty(key, JSON.stringify(r));
+      if (r[channel] !== 'sent') Logger.log('trial ' + p.id.slice(0,8) + ' ' + channel + ' ' + r[channel]);
+    }
+    if (r.group === 'failed') deliver('group', group);
+    if (r.group === 'sent' && r.coach === 'failed') deliver('coach', target);
+    return receipt(p.id, r);
+  } finally {
+    lock.releaseLock();
   }
 }

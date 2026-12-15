@@ -3,604 +3,425 @@
 // ============================================================
 
 const GAS_URL = 'https://script.google.com/macros/s/AKfycbwLjltlY_ueiQqmix6CFMvsRhuKHLZqM1xk4jZMxvLQSDVb5QXe32Y1X2UBg5SzdskJ/exec';
-const EVENTS_CACHE_API_URL = '';
-const EVENTS_API_TIMEOUT_MS = 2500;
+const router = RBTC_COACH_ROUTER;
+const names = router.coachOrder;
+const coaches = router.coaches;
+const $ = id => document.getElementById(id);
+const dayMs = 86400000;
+const half = 1800000;
+const weekdays = '一二三四五六日';
+const periods = ['上午','下午','晚上'];
+const periodOf = slot => slot < 6 ? 0 : slot < 18 ? 1 : 2;
+const indices = n => Array.from({ length:n }, (_, i) => i);
+const dayIds = indices(7);
+const times = indices(27);
+const days = new Set(), hours = new Set();
+let week = 0, monday, grids, request = 0, mode, currentCoach;
+let selection, sending = false, lastFocus;
+const attempts = new Map();
 
-// ▼ 填入狂牛體能官方 LINE 網址
-const LINE_OFFICIAL_URL = 'https://line.me/R/ti/p/@djt6282z';
-
-const COACH_CONFIG = RBTC_COACH_ROUTER.coaches;
-
-const HOUR_START = 9;
-const HOUR_END   = 23;
-const SLOT_MINUTES = 30;
-const SLOTS      = ((HOUR_END - HOUR_START) * 60) / SLOT_MINUTES; // 28
-const COURSE_MINUTES = 60;
-const COURSE_SLOTS = COURSE_MINUTES / SLOT_MINUTES;
-const EVENTS_SESSION_CACHE_MS = 2 * 60 * 1000;
-
-let currentCoach      = 'Victor';
-let currentWeekOffset = 0;
-let weekStartDate     = null;
-let busyCells         = new Set();
-let busyEventCountPerDay = {};
-let activeEventsRequest = 0;
-
-// ============================================================
-// 初始化
-// ============================================================
-function init() {
-  const route = RBTC_COACH_ROUTER.resolveFromLocation(window.location);
-  currentCoach = route.coach;
-
-  const config = COACH_CONFIG[currentCoach];
-  if (!config) {
-    document.body.innerHTML = `<div style="padding:40px;text-align:center;color:#888">找不到教練：${currentCoach}</div>`;
-    return;
-  }
-
-  document.documentElement.style.setProperty('--coach-color', config.color);
-  document.getElementById('coach-name').textContent = config.label;
-  document.title = `${config.label}｜RBTC 體驗課預約`;
-  syncCanonicalUrl(currentCoach);
-  syncLineLinks();
-  renderCoachSwitcher();
-  syncCoachPricing();
-
-  document.getElementById('btn-prev').addEventListener('click', prevWeek);
-  document.getElementById('btn-next').addEventListener('click', nextWeek);
-  document.getElementById('calendar-grid').addEventListener('click', onGridClick);
-  document.getElementById('calendar-grid').addEventListener('mouseover', onGridHover);
-  document.getElementById('calendar-grid').addEventListener('mouseleave', clearGridHover);
-  document.getElementById('modal-overlay').addEventListener('click', onOverlayClick);
-
-  loadEvents();
+function startOfWeek() {
+  const local = new Date(Date.now() + 8 * 3600000);
+  return Math.floor(local.getTime() / dayMs) * dayMs - 8 * 3600000 - ((local.getUTCDay()+6)%7)*dayMs;
 }
+const start = (d,s) => monday + d*dayMs + (18+s)*half;
+const time = s => String(9 + Math.floor(s/2)).padStart(2,'0') + (s%2 ? ':30' : ':00');
+function date(d) {
+  const local = new Date(monday + d*dayMs + 8*3600000);
+  return (local.getUTCMonth()+1) + '/' + local.getUTCDate();
+}
+const dayTitle = d => date(d) + '（週' + weekdays[d] + '）';
+const selected = (set, key) => !set.size || set.has(key);
+const toggle = (set, key) => set.has(key) ? set.delete(key) : set.add(key);
 
-function syncLineLinks() {
-  ['btn-line', 'btn-success-line'].forEach(id => {
-    const link = document.getElementById(id);
-    if (link) link.href = LINE_OFFICIAL_URL;
+function jsonp(params) {
+  return new Promise((resolve,reject) => {
+    const callback = 'rbtcCb_' + crypto.getRandomValues(new Uint32Array(4)).join('_');
+    const script = document.createElement('script');
+    function finish(data) {
+      clearTimeout(timer);
+      script.remove();
+      delete window[callback];
+      data ? resolve(data) : reject(new Error('no response'));
+    }
+    const timer = setTimeout(() => finish(), 22000);
+    window[callback] = finish;
+    script.onerror = () => finish();
+    script.src = GAS_URL + '?' + new URLSearchParams({...params,callback});
+    document.head.appendChild(script);
   });
 }
 
-function syncSuccessCoachLine() {
-  const config = COACH_CONFIG[currentCoach] || {};
-  const line = config.line || {};
-  const coachLabel = config.label || currentCoach;
-  const card = document.getElementById('success-coach-line-card');
-  const name = document.getElementById('success-coach-line-name');
-  const button = document.getElementById('btn-coach-line');
-  const lineId = document.getElementById('success-coach-line-id');
-  const message = document.getElementById('success-msg');
-
-  if (message) {
-    message.textContent = `教練會收到您的預約通知。請點擊下方按鈕加入 ${coachLabel} LINE，待教練與您聯繫確認後，才算預約成功唷。`;
+async function loadWeek() {
+  const id = ++request;
+  monday = startOfWeek() + week*7*dayMs;
+  $('week-label').textContent = ['本週','下週','第 3 週','第 4 週'][week] + '　' + date(0) + ' – ' + date(6);
+  $('btn-prev').disabled = week === 0;
+  $('btn-next').disabled = week === 3;
+  grids = null;
+  render();
+  $('loading').textContent = '正在查詢教練課表…';
+  try {
+    const result = await jsonp({action:'availability', week});
+    if (id !== request) return;
+    if (result.weekStart !== monday || !result.coaches) throw new Error('invalid week');
+    grids = {};
+    for (const name of names) {
+      const rows = result.coaches[name];
+      if (Array.isArray(rows) && rows.length === 7 && rows.every(row => typeof row === 'string' && /^[FBONPLS]{28}$/.test(row))) grids[name] = rows;
+    }
+  } catch (_) {
+    if (id !== request) return;
+    grids = {};
   }
-
-  if (!card || !name || !button || !lineId) return;
-
-  if (!line.url) {
-    card.style.display = 'none';
-    return;
-  }
-
-  card.style.display = 'block';
-  name.textContent = `${coachLabel} LINE`;
-  button.href = line.url;
-  button.textContent = `加入 ${coachLabel} LINE`;
-
-  if (line.id) {
-    lineId.style.display = 'block';
-    lineId.textContent = `LINE ID：${line.id}`;
-  } else {
-    lineId.style.display = 'none';
-    lineId.textContent = '';
-  }
+  render();
 }
 
-function syncCanonicalUrl(coachName) {
-  const canonical = RBTC_COACH_ROUTER.canonicalUrl(coachName);
-  let link = document.querySelector('link[rel="canonical"]');
-  if (!link) {
-    link = document.createElement('link');
-    link.rel = 'canonical';
-    document.head.appendChild(link);
-  }
-  link.href = canonical;
+function renderFilters() {
+  $('days').innerHTML = dayIds.map(d =>
+    `<button data-day="${d}" aria-pressed="${days.has(d)}" ${start(d,26)<=Date.now()?'disabled':''}>週${weekdays[d]}<b>${date(d)}</b></button>`).join('');
+  const partial = periods.some((_,p)=>{
+    const block = times.filter(s=>periodOf(s)===p);
+    return block.some(s=>hours.has(s)) && !block.every(s=>hours.has(s));
+  });
+  $('periods').innerHTML = periods.map((label,p) => {
+    const on = times.filter(s=>periodOf(s)===p).every(s=>hours.has(s));
+    return `<button data-period="${p}" aria-pressed="${on}">${label}<small>${['09–12','12–18','18–23'][p]}</small></button>`;
+  }).join('') + `<button id="more" aria-expanded="${!$('exact').hidden}">${partial ? '已選 '+hours.size+' 個' : '指定時間'} ${$('exact').hidden?'＋':'−'}</button>`;
+  $('exact').innerHTML = '<p>勾選方便的開始時間，可複選</p>' + times.map(s=>
+    `<button data-time="${s}" aria-pressed="${hours.has(s)}">${time(s)}</button>`).join('');
+  $('clear').disabled = !hours.size && !days.size;
 }
 
-function renderCoachSwitcher() {
-  const switcher = document.getElementById('coach-switcher');
-  if (!switcher) return;
+function avatar(name) {
+  return `<img class="avatar" alt="" loading="lazy" src="https://weida6610.github.io/coach-cards/photos/${name}_norm.jpg">`;
+}
 
-  switcher.innerHTML = RBTC_COACH_ROUTER.coachOrder.map(coachName => {
-    const config = COACH_CONFIG[coachName];
-    const active = coachName === currentCoach ? ' is-active' : '';
-    return `<a class="coach-chip${active}" href="${RBTC_COACH_ROUTER.queryUrl(coachName)}" data-coach="${coachName}" style="--chip-color:${config.color}">${config.label}</a>`;
+function slotButton(name,d,s) {
+  return `<button class="slot" data-book="${name}" data-d="${d}" data-s="${s}" aria-label="${name} ${dayTitle(d)} ${time(s)} 至 ${time(s+2)}">${time(s)}</button>`;
+}
+
+function row(name,d,slots,byCoach) {
+  const label = byCoach ? dayTitle(d) : avatar(name) + '<strong>' + name + '</strong>';
+  return `<div class="slot-row"><div class="row-label">${label}</div><div class="slots">${slots.map(s=>slotButton(name,d,s)).join('')}</div></div>`;
+}
+
+// Suggest nearby starts without changing the times that will be sent to the team.
+function alternatives(now) {
+  const choices = [];
+  const distance = (set,value) => set.size ? Math.min(...Array.from(set,x=>Math.abs(x-value))) : 0;
+  for (const d of dayIds) {
+    for (const s of times) {
+      if (start(d,s) <= now) continue;
+      const name = names.find(n => grids[n]?.[d][s] === 'F');
+      if (name) choices.push({name,d,s,score:distance(days,d)*48+distance(hours,s)});
+    }
+  }
+  if (!choices.length) return '';
+  const nearby = choices.sort((a,b)=>a.score-b.score).slice(0,3);
+  return '<section class="group nearby"><h3>時間可以調整的話，也可以選</h3>' +
+    nearby.map(({name,d,s})=>`<div>${dayTitle(d)}　${name} ${slotButton(name,d,s)}</div>`).join('') + '</section>';
+}
+
+function listHtml() {
+  const now = Date.now();
+  const grouped = names.filter(n=>grids[n]).map(name => {
+    const dates = dayIds.map(d=>({d, slots:times.filter(s=>selected(days,d) && selected(hours,s) &&
+      grids[name][d][s] === 'F' && start(d,s)>now)})).filter(o=>o.slots.length);
+    return {name,dates,first:dates.length ? start(dates[0].d,dates[0].slots[0]) : Infinity};
+  }).sort((a,b)=>a.first-b.first);
+  const found = grouped.filter(o=>o.dates.length);
+  const missing = names.length !== grouped.length;
+  const empty = !found.length ? `<div class="empty"><h2>${missing?'已載入的課表中沒有符合的時段':'這週沒有符合的時段'}</h2>
+    <p>可以換個時間，或請教練協調您方便的時段。</p>
+    ${week<3?'<button data-next>看下一週</button>':''}<button data-match>留下時間需求</button></div>` : '';
+  const suggestions = found.length ? '' : alternatives(now);
+  const summary = found.length ? `<h2 class="summary">${found.length} 位教練有空 <small>點選開始時間即可申請</small></h2>` : '';
+  if (mode === 'coach') {
+    return summary + empty + suggestions + grouped.map(({name,dates},i)=>{
+      const first = dates[0];
+      return `<details class="group" ${!i && first?'open':''}><summary>${avatar(name)}<b>${name}</b>
+        <span>${first ? '最快 ' + dayTitle(first.d) + time(first.slots[0]) : '目前條件下無空檔'}</span></summary>
+        ${first ? dates.map(o=>row(name,o.d,o.slots,true)).join('') : '<button class="ask" data-match="'+name+'">請協調其他時間 →</button>'}</details>`;
+    }).join('');
+  }
+  return summary + empty + suggestions + dayIds.map(d=>{
+    const rows = found.map(o=>({name:o.name, slots:o.dates.find(a=>a.d===d)?.slots})).filter(o=>o.slots)
+      .sort((a,b)=>a.slots[0]-b.slots[0]);
+    return rows.length ? `<section class="group"><h3>${dayTitle(d)} <span>${rows.length} 位教練</span></h3>
+      ${rows.map(o=>row(o.name,d,o.slots,false)).join('')}</section>` : '';
   }).join('');
-
-  if (switcher.dataset.bound !== 'true') {
-    switcher.addEventListener('click', onCoachSwitcherClick);
-    switcher.dataset.bound = 'true';
-  }
 }
 
-function syncCoachPricing() {
-  document.getElementById('victor-pricing').hidden = currentCoach !== 'Victor';
-}
-
-function onCoachSwitcherClick(e) {
-  const link = e.target.closest('[data-coach]');
-  if (!link) return;
-
-  e.preventDefault();
-  const nextCoach = link.dataset.coach;
-  if (!COACH_CONFIG[nextCoach] || nextCoach === currentCoach) return;
-
-  currentCoach = nextCoach;
-  currentWeekOffset = 0;
-  const config = COACH_CONFIG[currentCoach];
-  document.documentElement.style.setProperty('--coach-color', config.color);
-  document.getElementById('coach-name').textContent = config.label;
-  document.title = `${config.label}｜RBTC 體驗課預約`;
-  syncCanonicalUrl(currentCoach);
-  window.history.pushState({}, '', RBTC_COACH_ROUTER.queryUrl(currentCoach));
-  renderCoachSwitcher();
-  syncCoachPricing();
-  loadEvents();
-}
-
-// ============================================================
-// 資料載入（JSONP）
-// ============================================================
-function loadEvents() {
-  const requestId = ++activeEventsRequest;
-  updateWeekLabel();
-  const cachedEvents = readCachedEvents();
-  const hasVisibleCache = Boolean(cachedEvents);
-  if (cachedEvents) {
-    renderCalendar(cachedEvents);
-  } else {
-    document.getElementById('calendar-grid').innerHTML = '<div class="grid-msg">載入中…</div>';
-  }
-
-  loadEventsFromPreferredSource(requestId, hasVisibleCache);
-}
-
-async function loadEventsFromPreferredSource(requestId, hasVisibleCache) {
-  if (EVENTS_CACHE_API_URL) {
-    try {
-      const data = await fetchEventsFromCacheApi();
-      handleEventsData(data, requestId);
-      return;
-    } catch (err) {
-      console.warn('events cache API failed; falling back to GAS', err);
+function gridHtml() {
+  const rows = grids[currentCoach];
+  if (!rows) return '';
+  const classes = {F:'free',B:'busy',O:'dayoff',P:'past',S:'short',L:'full',N:'nonwork'};
+  let html = '<div class="grid-container"><div class="grid-cell time-header"></div>';
+  for (const d of dayIds) html += `<div class="grid-cell day-header">週${weekdays[d]}<br>${date(d)}${rows[d][0]==='O'?'<br>排休':''}</div>`;
+  const now = Date.now();
+  let count = 0;
+  for (const s of indices(28)) {
+    const line = s%2 ? 'half' : 'hour';
+    html += `<div class="grid-cell time-label ${line}-mark">${time(s)}</div>`;
+    for (const d of dayIds) {
+      const state = start(d,s)<=now ? 'P' : rows[d][s];
+      const style = `class="grid-cell ${classes[state]}-cell ${line}-row"`;
+      if (state === 'F') count++;
+      if (state === 'P' || s===27) html += `<div ${style}></div>`;
+      else html += `<button ${style} ${state==='F'?'data-book':'data-match'}="${currentCoach}" data-d="${d}" data-s="${s}" aria-label="${dayTitle(d)} ${time(s)} ${state==='F'?'預約':'詢問其他安排'}">${state==='F'?'＋':''}</button>`;
     }
   }
-
-  loadEventsFromGasJsonp(requestId, hasVisibleCache);
+  return (count ? '' : '<p class="empty">這位教練本週暫無空檔。<button data-mode="time">查看其他教練</button></p>') + html + '</div>';
 }
 
-async function fetchEventsFromCacheApi() {
-  const url = new URL(EVENTS_CACHE_API_URL);
-  url.searchParams.set('coach', currentCoach);
-  url.searchParams.set('week', String(currentWeekOffset));
+function render() {
+  const personal = mode==='grid';
+  $('filters').hidden = personal;
+  $('coach-switcher').hidden = !personal;
+  $('personal').hidden = !personal || !grids?.[currentCoach];
+  $('victor-pricing').hidden = currentCoach!=='Victor';
+  $('results').hidden = personal;
+  document.querySelectorAll('#modes button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.mode===mode));
+  $('coach-switcher').innerHTML = names.map(name=>
+    `<button class="coach-chip" data-coach="${name}" aria-pressed="${name===currentCoach}">${name}</button>`).join('');
+  if (!personal) renderFilters();
+  $('results').innerHTML = grids && !personal && Object.keys(grids).length ? listHtml() : '';
+  $('need').hidden = !personal && Boolean($('results').querySelector('.empty'));
+  $('calendar-grid').innerHTML = grids && personal ? gridHtml() : '';
+  if (!grids) return;
+  const missing = (personal?[currentCoach]:names).filter(n=>!grids[n]);
+  $('loading').innerHTML = missing.length ? (missing.length===names.length?'課表暫時無法載入':missing.join('、') + ' 的課表尚未載入') + '，請稍後再試。<button data-retry>重新載入</button>' : '';
+}
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), EVENTS_API_TIMEOUT_MS);
-
-  try {
-    const response = await fetch(url.toString(), {
-      signal: controller.signal,
-      cache: 'no-store'
-    });
-    if (!response.ok) throw new Error(`Cache API ${response.status}`);
-    return await response.json();
-  } finally {
-    clearTimeout(timeoutId);
+function navigate(next, name, push=true) {
+  mode = next;
+  if (name) currentCoach = name;
+  const personal = mode==='grid';
+  document.title = (personal ? coaches[currentCoach].label+'｜' : '') + 'RBTC 體驗課預約';
+  document.querySelector('link[rel="canonical"]').href = personal ? router.canonicalUrl(currentCoach) : 'https://schedule.rbtctw.com/';
+  if (push && location.protocol!=='file:') {
+    const url = new URL(location.href);
+    url.search = ''; url.hash = '';
+    if (personal) url.searchParams.set('coach',currentCoach);
+    if (mode==='coach') url.searchParams.set('view','coach');
+    history.pushState({},'',url);
   }
+  render();
 }
 
-function loadEventsFromGasJsonp(requestId, hasVisibleCache) {
-  const old = document.getElementById('jsonp-script');
-  if (old) old.remove();
-
-  const cbName = `rbtcCb_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-  window[cbName] = function (data) {
-    delete window[cbName];
-    const el = document.getElementById('jsonp-script');
-    if (el) el.remove();
-    handleEventsData(data, requestId);
-  };
-
-  const script = document.createElement('script');
-  script.id    = 'jsonp-script';
-  script.async = true;
-  script.src   = `${GAS_URL}?action=events&coach=${encodeURIComponent(currentCoach)}&week=${currentWeekOffset}&callback=${cbName}`;
-  script.onerror = () => {
-    delete window[cbName];
-    showEventsLoadError(requestId, hasVisibleCache);
-  };
-  document.head.appendChild(script);
+function readRoute() {
+  const route = router.resolveFromLocation(location);
+  const specified = route.source !== 'default' && !route.invalidToken;
+  navigate(specified ? 'grid' : new URLSearchParams(location.search).get('view')==='coach'?'coach':'time',route.coach,false);
 }
 
-function handleEventsData(data, requestId) {
-  if (requestId !== activeEventsRequest) return;
-  writeCachedEvents(data);
-  renderCalendar(data);
+function changeWeek(delta) {
+  if (week+delta<0 || week+delta>3) return;
+  week+=delta;
+  days.clear();
+  loadWeek();
 }
 
-function showEventsLoadError(requestId, hasVisibleCache) {
-  if (requestId !== activeEventsRequest || hasVisibleCache) return;
-  document.getElementById('calendar-grid').innerHTML =
-    '<div class="grid-msg">⚠️ 載入失敗，請稍後再試<br><button class="grid-retry-btn" type="button" onclick="loadEvents()">重新載入</button></div>';
-}
-
-function eventsCacheKey() {
-  return `rbtc-events:${currentCoach}:${currentWeekOffset}`;
-}
-
-function readCachedEvents() {
-  try {
-    const raw = sessionStorage.getItem(eventsCacheKey());
-    if (!raw) return null;
-    const cache = JSON.parse(raw);
-    if (!cache || !cache.data || Date.now() - cache.savedAt > EVENTS_SESSION_CACHE_MS) return null;
-    return cache.data;
-  } catch (err) {
-    return null;
+$('widget').addEventListener('click',e=>{
+  const b = e.target.closest('button');
+  if (!b || b.disabled) return;
+  const a = b.dataset;
+  if (a.mode) return navigate(a.mode);
+  if (a.coach) return navigate('grid',a.coach);
+  if (b.id==='btn-prev') return changeWeek(-1);
+  if (b.id==='btn-next' || 'next' in a) return changeWeek(1);
+  if ('retry' in a) return loadWeek();
+  if ('match' in a) return openModal({match:true,name:a.match || (mode==='grid'?currentCoach:''), d:a.d, s:a.s});
+  if (a.book) return openModal({name:a.book,d:+a.d,s:+a.s});
+  if ('day' in a) toggle(days,+a.day);
+  if ('time' in a) toggle(hours,+a.time);
+  if ('period' in a) {
+    const block = times.filter(s=>periodOf(s)===+a.period);
+    const remove = block.every(s=>hours.has(s));
+    block.forEach(s=> remove ? hours.delete(s) : hours.add(s));
   }
+  if (b.id==='more') $('exact').hidden = !$('exact').hidden;
+  if (b.id==='clear') {days.clear(); hours.clear(); $('exact').hidden=true;}
+  render();
+  if (b.id) $(b.id)?.focus({preventScroll:true});
+  else for (const k of ['time','day','period']) if (k in a) document.querySelector('[data-'+k+'="'+a[k]+'"]')?.focus({preventScroll:true});
+});
+
+function preferenceFor(o) {
+  if (o.d !== undefined) return dayTitle(+o.d) + ' ' + time(+o.s);
+  if (mode==='grid' || (!days.size && !hours.size)) return '';
+  const dates = days.size ? dayIds.filter(d=>days.has(d)).map(dayTitle).join('、') : date(0)+' – '+date(6);
+  const preferred = periods.map((label,p)=>{
+    const block = times.filter(s=>periodOf(s)===p);
+    return block.every(s=>hours.has(s)) ? label : block.filter(s=>hours.has(s)).map(time).join('、');
+  }).filter(Boolean);
+  return dates + ' ' + (preferred.join('、') || '時間彈性');
 }
 
-function writeCachedEvents(data) {
-  if (!data || data.error) return;
-
-  try {
-    sessionStorage.setItem(eventsCacheKey(), JSON.stringify({
-      savedAt: Date.now(),
-      data
-    }));
-  } catch (err) {
-    // sessionStorage can be unavailable in some embedded browsers.
-  }
-}
-
-function prevWeek() { if (currentWeekOffset > 0) { currentWeekOffset--; loadEvents(); } }
-function nextWeek() { if (currentWeekOffset < 3)  { currentWeekOffset++; loadEvents(); } }
-
-function updateWeekLabel() {
-  const now    = new Date();
-  const dow    = now.getDay();
-  const monday = new Date(now);
-  monday.setDate(now.getDate() - (dow === 0 ? 6 : dow - 1) + currentWeekOffset * 7);
-  const sunday = new Date(monday);
-  sunday.setDate(monday.getDate() + 6);
-
-  const fmt = d => `${d.getMonth() + 1}/${d.getDate()}`;
-  const label = currentWeekOffset === 0 ? `本週  ${fmt(monday)} – ${fmt(sunday)}`
-              : currentWeekOffset === 1 ? `下週  ${fmt(monday)} – ${fmt(sunday)}`
-              : `${fmt(monday)} – ${fmt(sunday)}`;
-
-  document.getElementById('week-label').textContent   = label;
-  document.getElementById('btn-prev').disabled = currentWeekOffset <= 0;
-  document.getElementById('btn-next').disabled = currentWeekOffset >= 3;
-}
-
-// ============================================================
-// 繪製行事曆
-// ============================================================
-function renderCalendar(data) {
-  if (data.error) {
-    document.getElementById('calendar-grid').innerHTML = `<div class="grid-msg">⚠️ ${data.error}</div>`;
-    return;
-  }
-
-  weekStartDate = new Date(data.weekStart);
-  const now     = new Date();
-
-  busyCells = new Set();
-  busyEventCountPerDay = {};
-  (data.events || []).forEach(ev => {
-    const start = new Date(ev.start);
-    const end   = new Date(ev.end);
-    const eventDay = dayIndex(start);
-    if (eventDay >= 0 && eventDay <= 6) {
-      busyEventCountPerDay[eventDay] = (busyEventCountPerDay[eventDay] || 0) + 1;
-    }
-
-    for (let di = 0; di < 7; di++) {
-      for (let si = 0; si < SLOTS; si++) {
-        const cellStart = cellDateTime(di, si);
-        const cellEnd = new Date(cellStart.getTime() + SLOT_MINUTES * 60000);
-        if (start < cellEnd && end > cellStart) busyCells.add(`${di}-${si}`);
-      }
-    }
-  });
-
-  renderGrid(new Set(data.dayOffs || []), data.shifts || {}, now);
-}
-
-function renderGrid(dayOffs, shifts, now) {
-  const DAY_LABELS = ['週一','週二','週三','週四','週五','週六','週日'];
-  const dateLabels = Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(weekStartDate);
-    d.setDate(weekStartDate.getDate() + i);
-    return `${d.getMonth() + 1}/${d.getDate()}`;
-  });
-
-  const maxPerDay = COACH_CONFIG[currentCoach]?.maxClassesPerDay || null;
-
-  let html = '<div class="grid-container">';
-
-  // 標頭列
-  html += '<div class="grid-cell time-header"></div>';
-  DAY_LABELS.forEach((lbl, di) => {
-    const d = new Date(weekStartDate);
-    d.setDate(weekStartDate.getDate() + di);
-    const isToday  = d.toDateString() === now.toDateString();
-    const isDayOff = dayOffs.has(di);
-    html += `<div class="grid-cell day-header${isToday ? ' today' : ''}${isDayOff ? ' is-dayoff' : ''}">`
-          + `${lbl}<br><span class="date-num">${dateLabels[di]}</span>`
-          + (isDayOff ? '<br><span class="badge-off">排休</span>' : '')
-          + `</div>`;
-  });
-
-  // 時段列
-  for (let si = 0; si < SLOTS; si++) {
-    const { hour, minute } = slotParts(si);
-    const timeClass = minute === 0 ? ' hour-mark' : ' half-mark';
-    const rowClass = minute === 0 ? ' hour-row' : ' half-row';
-    const slotAttr = ` data-slot="${si}"`;
-    html += `<div class="grid-cell time-label${timeClass}${rowClass}"${slotAttr}>${formatTime(hour, minute)}</div>`;
-
-    for (let di = 0; di < 7; di++) {
-      if (dayOffs.has(di)) {
-        html += `<div class="grid-cell dayoff-cell${rowClass}"${slotAttr}></div>`;
-        continue;
-      }
-
-      const key      = `${di}-${si}`;
-
-      // 有事件時，不管是否在班表內，都顯示忙碌
-      if (busyCells.has(key)) {
-        html += `<div class="grid-cell busy-cell${rowClass}"${slotAttr}></div>`;
-        continue;
-      }
-
-      if (!isSlotInShift(di, si, shifts)) {
-        html += `<div class="grid-cell nonwork-cell${rowClass}"${slotAttr}></div>`;
-        continue;
-      }
-
-      const cellDate = cellDateTime(di, si);
-
-      if (cellDate <= now) html += `<div class="grid-cell past-cell${rowClass}"${slotAttr}></div>`;
-      else if (maxPerDay && (busyEventCountPerDay[di] || 0) >= maxPerDay) html += `<div class="grid-cell full-cell${rowClass}"${slotAttr}></div>`;
-      else if (!isBookableStart(di, si, shifts)) html += `<div class="grid-cell short-cell${rowClass}"${slotAttr}></div>`;
-      else html += `<div class="grid-cell free-cell${rowClass}"${slotAttr} data-dt="${formatDt(cellDate)}"></div>`;
-    }
-  }
-
-  html += '</div>';
-  document.getElementById('calendar-grid').innerHTML = html;
-}
-
-function dayIndex(date)  { return (date.getDay() + 6) % 7; }
-function slotParts(si) {
-  const totalMinutes = HOUR_START * 60 + si * SLOT_MINUTES;
-  return {
-    hour: Math.floor(totalMinutes / 60),
-    minute: totalMinutes % 60
-  };
-}
-
-function formatTime(hour, minute) {
-  return `${String(hour).padStart(2,'0')}:${String(minute).padStart(2,'0')}`;
-}
-
-function cellDateTime(di, si) {
-  const d = new Date(weekStartDate);
-  const { hour, minute } = slotParts(si);
-  d.setDate(weekStartDate.getDate() + di);
-  d.setHours(hour, minute, 0, 0);
-  return d;
-}
-
-function formatDt(date) {
-  const DOW = ['日','一','二','三','四','五','六'];
-  return `${date.getMonth()+1}/${date.getDate()}（週${DOW[date.getDay()]}）${formatTime(date.getHours(), date.getMinutes())}`;
-}
-
-function isSlotInShift(di, si, shifts) {
-  const shift = shifts[String(di)];
-  if (!shift) return true;
-
-  const { hour, minute } = slotParts(si);
-  const cellMinutes = hour * 60 + minute;
-  const [s, e] = shift;
-  return cellMinutes >= s * 60 && cellMinutes < e * 60;
-}
-
-function isBookableStart(di, si, shifts) {
-  for (let offset = 0; offset < COURSE_SLOTS; offset++) {
-    const targetSi = si + offset;
-    if (targetSi >= SLOTS) return false;
-    if (!isSlotInShift(di, targetSi, shifts)) return false;
-    if (busyCells.has(`${di}-${targetSi}`)) return false;
-  }
-  return true;
-}
-
-// ── 格子點擊 ──
-function onGridClick(e) {
-  const free    = e.target.closest('.free-cell');
-  const nonwork = e.target.closest('.nonwork-cell');
-  const short   = e.target.closest('.short-cell');
-  const full    = e.target.closest('.full-cell');
-  if (free)    { openBookingModal(free.dataset.dt); return; }
-  if (nonwork) { openContactModal(false); return; }
-  if (short)   { openShortSlotModal(); return; }
-  if (full)    { openContactModal(true);  return; }
-}
-
-let highlightedSlot = null;
-
-function onGridHover(e) {
-  const cell = e.target.closest('[data-slot]');
-  if (!cell) {
-    clearGridHover();
-    return;
-  }
-
-  const slot = cell.dataset.slot;
-  if (slot === highlightedSlot) return;
-
-  clearGridHover();
-  highlightedSlot = slot;
-  document.querySelectorAll(`#calendar-grid [data-slot="${slot}"]`)
-    .forEach(el => el.classList.add('row-hover'));
-}
-
-function clearGridHover() {
-  if (highlightedSlot === null) return;
-  document.querySelectorAll('#calendar-grid .row-hover')
-    .forEach(el => el.classList.remove('row-hover'));
-  highlightedSlot = null;
-}
-
-function onOverlayClick(e) {
-  if (e.target === document.getElementById('modal-overlay')) closeModal();
-}
-
-// ============================================================
-// 預約 Modal
-// ============================================================
-function openBookingModal(datetime) {
-  ['f-name','f-phone','f-line','f-inj-detail','f-ex-detail','f-goal-other','f-notes']
-    .forEach(id => { document.getElementById(id).value = ''; });
-  document.getElementById('f-injury').value   = '否';
-  document.getElementById('f-strength').value = '否';
-  document.getElementById('f-exercise').value = '無';
-  document.getElementById('f-inj-wrap').style.display = 'none';
-  document.getElementById('f-ex-wrap').style.display  = 'none';
-  document.querySelectorAll('.goal-chip').forEach(c => c.classList.remove('selected'));
-  document.getElementById('booking-error').textContent = '';
-  document.getElementById('btn-submit').disabled    = false;
-  document.getElementById('btn-submit').textContent = '送出預約';
-
-  document.getElementById('f-datetime').value = datetime;
-
-  // 切換到預約模式
-  document.getElementById('modal-booking').style.display = 'block';
-  document.getElementById('booking-form-inner').style.display = 'block';
-  document.getElementById('modal-contact').style.display = 'none';
-  document.getElementById('booking-success').style.display = 'none';
-  document.getElementById('modal-title').textContent    = '體驗課預約';
-  document.getElementById('modal-datetime').textContent =
-    `${COACH_CONFIG[currentCoach]?.label || currentCoach}・${datetime}`;
-
-  document.getElementById('modal-overlay').classList.add('active');
-}
-
-// ============================================================
-// 官方 LINE 聯繫 Modal（點非工作時間格 或 當天已滿）
-// ============================================================
-function openContactModal(isDayFull) {
-  document.getElementById('modal-booking').style.display  = 'none';
-  document.getElementById('booking-success').style.display = 'none';
-  document.getElementById('modal-contact').style.display  = 'block';
-  document.getElementById('modal-overlay').classList.add('active');
-
-  if (isDayFull) {
-    document.getElementById('modal-title').textContent     = '今日預約已滿';
-    document.getElementById('modal-datetime').textContent  = '';
-    document.querySelector('.contact-icon').textContent    = '📅';
-    document.querySelector('.contact-title').textContent   = '今日預約名額已滿';
-    document.querySelector('.contact-msg').innerHTML       =
-      '若您仍希望預約此日，歡迎透過官方 LINE 詢問候補或其他可用時段，<br>將有專人為您服務！';
-  } else {
-    document.getElementById('modal-title').textContent     = '非工作時段';
-    document.getElementById('modal-datetime').textContent  = '';
-    document.querySelector('.contact-icon').textContent    = '🕐';
-    document.querySelector('.contact-title').textContent   = '此時段為非工作時間';
-    document.querySelector('.contact-msg').innerHTML       =
-      '若您希望預約此時段，或有其他課程相關問題，<br>歡迎透過官方 LINE 聯繫我們，將有專人為您服務！';
-  }
-}
-
-function openShortSlotModal() {
-  document.getElementById('modal-booking').style.display  = 'none';
-  document.getElementById('booking-success').style.display = 'none';
-  document.getElementById('modal-contact').style.display  = 'block';
-  document.getElementById('modal-overlay').classList.add('active');
-
-  document.getElementById('modal-title').textContent     = '不足 60 分鐘無法預約';
-  document.getElementById('modal-datetime').textContent  = '';
-  document.querySelector('.contact-icon').textContent    = '⏱';
-  document.querySelector('.contact-title').textContent   = '課程為 60 分鐘';
-  document.querySelector('.contact-msg').innerHTML       =
-    '此時段未滿完整 60 分鐘，暫時無法直接預約。<br>請選擇連續兩格皆空白的時間，或透過官方 LINE 洽詢協助。';
+function openModal(o) {
+  if (sending) return;
+  lastFocus = document.activeElement;
+  const match = Boolean(o.match);
+  const preference = preferenceFor(o);
+  if (match && (!selection?.match || selection.prefill !== preference)) $('preference').value = preference;
+  if (match) $('preferred').value = o.name;
+  selection = {...o, prefill:preference, start:match ? null : start(o.d,o.s)};
+  $('match-fields').hidden = !match;
+  document.querySelectorAll('.book-only').forEach(el=>el.hidden = match);
+  $('booking-error').textContent = '';
+  document.querySelector('.help').hidden = true;
+  $('booking-form-inner').style.display = 'block';
+  $('booking-success').style.display = 'none';
+  $('modal-title').textContent = match?'請教練幫我安排':'體驗課預約申請';
+  $('modal-datetime').textContent = match?'由教練團隊協調，送出後尚未排定課程。':
+    o.name+' 教練・'+dayTitle(o.d)+' '+time(o.s)+' – '+time(o.s+2)+(o.name==='Victor'?'・體驗費 NT$1,500，當日購課可折抵':'');
+  $('btn-submit').textContent = match?'送出時間需求':'送出預約申請';
+  $('modal-overlay').classList.add('active');
+  $('widget').inert = true;
+  document.querySelector('.mast').inert = true;
+  $('modal').scrollTop = 0;
+  $('modal').focus();
 }
 
 function closeModal() {
-  document.getElementById('modal-overlay').classList.remove('active');
+  if (sending) return;
+  $('modal-overlay').classList.remove('active');
+  $('widget').inert = false;
+  document.querySelector('.mast').inert = false;
+  lastFocus?.focus({preventScroll:true});
 }
 
-// ── 表單連動 ──
-window.toggleInjury   = () => {
-  document.getElementById('f-inj-wrap').style.display =
-    document.getElementById('f-injury').value === '有' ? 'block' : 'none';
-};
-window.toggleExercise = () => {
-  document.getElementById('f-ex-wrap').style.display =
-    document.getElementById('f-exercise').value === '有' ? 'block' : 'none';
-};
-window.toggleGoalChip = el => el.classList.toggle('selected');
+function toggleInjury() { $('f-inj-wrap').style.display = $('f-injury').value==='有'?'block':'none'; }
+function toggleExercise() { $('f-ex-wrap').style.display = $('f-exercise').value==='有'?'block':'none'; }
+function toggleGoalChip(el) { el.setAttribute('aria-pressed',el.classList.toggle('selected')); }
 
-// ── 送出預約 ──
-window.submitBooking = function () {
-  const name   = document.getElementById('f-name').value.trim();
-  const phone  = document.getElementById('f-phone').value.trim();
-  const lineId = document.getElementById('f-line').value.trim();
+function payload() {
+  const get = id => $('f-'+id).value.trim();
+  const common = {name:get('name'),phone:get('phone'),lineId:get('line'),notes:get('notes')};
+  if (selection.match) return {...common,action:'match',coach:$('preferred').value,preference:$('preference').value.trim()};
+  const goals = Array.from(document.querySelectorAll('.goal-chip.selected'),c=>c.dataset.value);
+  if (get('goal-other')) goals.push(get('goal-other'));
+  return {...common,action:'book',coach:selection.name,start:String(selection.start),
+    injury:get('injury'), injuryDetail:get('injury')==='有'?get('inj-detail'):'',
+    strength:get('strength'),exercise:get('exercise'),exDetail:get('exercise')==='有'?get('ex-detail'):'',
+    goal:goals.join('、')};
+}
 
-  if (!name || !phone || !lineId) {
-    document.getElementById('booking-error').textContent = '請填寫姓名、電話及 LINE ID';
-    return;
+function problem(message,help=true) {
+  $('booking-error').textContent = message;
+  document.querySelector('.help').hidden = !help;
+  $('btn-submit').scrollIntoView({block:'nearest'});
+}
+
+async function postBooking(data) {
+  const controller = new AbortController();
+  const timer = setTimeout(()=>controller.abort(),25000);
+  try {
+    const r = await fetch(GAS_URL,{method:'POST',body:new URLSearchParams(data),signal:controller.signal});
+    if (!r.ok) throw new Error('http');
+    const result = await r.json();
+    if (result.status==='error' && result.code) return result;
+    if (result.id!==data.id) throw new Error('receipt');
+    return result;
+  } catch (_) {
+    // An interrupted redirect may still have completed. This read never sends a message.
+    return await jsonp({action:'receipt',id:data.id}).catch(()=>null);
+  } finally {
+    clearTimeout(timer);
   }
-
-  const goals    = [...document.querySelectorAll('.goal-chip.selected')].map(c => c.dataset.value);
-  const goalOther = document.getElementById('f-goal-other').value.trim();
-  if (goalOther) goals.push(goalOther);
-
-  const params = new URLSearchParams({
-    action: 'book', coach: currentCoach,
-    datetime: document.getElementById('f-datetime').value,
-    name, phone, lineId,
-    injury:       document.getElementById('f-injury').value,
-    injuryDetail: document.getElementById('f-inj-detail').value.trim(),
-    strength:     document.getElementById('f-strength').value,
-    exercise:     document.getElementById('f-exercise').value,
-    exDetail:     document.getElementById('f-ex-detail').value.trim(),
-    goal:         goals.join('、') || '未填寫',
-    notes:        document.getElementById('f-notes').value.trim()
-  });
-
-  const btn = document.getElementById('btn-submit');
-  btn.disabled = true; btn.textContent = '送出中…';
-
-  fetch(`${GAS_URL}?${params}`, { mode: 'no-cors' })
-    .then(showSuccess).catch(showSuccess);
-};
-
-function showSuccess() {
-  document.getElementById('modal-title').textContent = '預約申請已送出';
-  document.getElementById('modal-datetime').textContent = '';
-  document.getElementById('modal-booking').style.display  = 'block';
-  document.getElementById('booking-form-inner').style.display = 'none';
-  syncSuccessCoachLine();
-  document.getElementById('booking-success').style.display = 'block';
 }
 
-window.closeModal = closeModal;
-document.addEventListener('DOMContentLoaded', init);
+async function submitBooking() {
+  if (sending || !selection) return;
+  const data = payload();
+  const match = selection.match;
+  if (!data.name || (match ? !data.phone && !data.lineId : !data.phone || !data.lineId))
+    return problem(match?'請填姓名，並留下電話或 LINE。':'請填姓名、電話及 LINE ID。',false);
+  if (data.phone && (!/^\+?[\d ()-]+$/.test(data.phone)||data.phone.replace(/\D/g,'').length<8))
+    return problem('請確認電話號碼，至少需 8 位數字。',false);
+  if (match && !data.preference) return problem('請留下方便上課的時間。',false);
+  const key = JSON.stringify(data);
+  if (!attempts.has(key)) attempts.set(key, Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join(''));
+  data.id = attempts.get(key);
+  const btn = $('btn-submit');
+  const form = $('booking-form-inner');
+  sending = btn.disabled = true;
+  form.querySelectorAll('input,textarea,select,button').forEach(el=>el.disabled=true);
+  btn.textContent = '送出中，請稍候…';
+  $('booking-error').textContent = '';
+  document.querySelector('.help').hidden = true;
+  try {
+    const r = await postBooking(data);
+    const valid = r?.id===data.id && r.group==='sent';
+    if (valid && r.status==='ok' && ['sent','skip'].includes(r.coach)) {
+      showSuccess(data);
+      return;
+    }
+    const ref = '申請編號 #' + data.id.slice(0,8);
+    if (valid && r.status==='partial') {
+      btn.textContent = r.coach==='failed'?'重試教練通知':'重新查詢通知狀態';
+      return problem(ref+' 已送達預約群組，教練私訊尚未確認。請透過官方 LINE 確認，無須重填。');
+    }
+    if (r?.code==='unavailable') {
+      btn.textContent = '重新確認時段';
+      loadWeek();
+      return problem('這個時段已無法預約。請關閉表單改選時間，或請教練協調。已保留您填寫的資料。');
+    }
+    btn.textContent = '再試一次';
+    if (r?.status==='error' && (r.code || r.id===data.id && r.group==='failed')) {
+      return problem(r.code==='invalid'?'請檢查表單內容。':'申請未送達預約群組，請再試一次或聯繫官方 LINE。');
+    }
+    btn.textContent = '查詢或重試原申請';
+    problem(ref+' 尚無法確認是否送達。請保留原資料重試，或將編號告訴官方 LINE。');
+  } finally {
+    sending = false;
+    form.querySelectorAll('input,textarea,select,button').forEach(el=>el.disabled=false);
+  }
+}
+
+function showSuccess(data) {
+  const match = data.action==='match';
+  $('booking-form-inner').style.display='none';
+  $('booking-success').style.display='block';
+  $('modal-title').textContent = match?'已送出時間需求':'已送出預約申請';
+  document.querySelector('.success-title').textContent = match?'教練團隊已收到需求':'教練團隊已收到申請';
+  document.querySelector('.success-subtitle').textContent = '申請編號 #' + data.id.slice(0,8);
+  $('success-coach-line-card').style.display = match?'none':'block';
+  document.querySelector('.success-line-help').textContent = '若未收到回覆，請將申請編號提供給 RBTC 官方 LINE。';
+  if (match) {
+    $('modal-datetime').textContent = data.preference;
+    $('success-msg').textContent = '教練會評估能否調整時段，雙方確認後才算預約完成。';
+  } else {
+    const c = coaches[data.coach];
+    $('success-msg').textContent = '請加入 '+c.label+' 的 LINE，雙方確認時間後才算預約完成。';
+    $('success-coach-line-name').textContent = c.label;
+    $('btn-coach-line').href = c.line.url;
+    $('btn-coach-line').textContent = '加入 '+c.label+' LINE';
+    $('success-coach-line-id').textContent = c.line.id?'LINE ID：'+c.line.id:'';
+  }
+  $('modal').scrollTop=0;
+  $('modal').focus();
+  selection = null;
+  attempts.clear();
+  document.querySelectorAll('#booking-form-inner input, #booking-form-inner textarea').forEach(el=>el.value='');
+  document.querySelectorAll('#booking-form-inner select').forEach(el=>el.selectedIndex=0);
+  document.querySelectorAll('.goal-chip.selected').forEach(toggleGoalChip);
+  toggleInjury();
+  toggleExercise();
+}
+
+for (const name of names) $('preferred').add(new Option(coaches[name].label,name));
+$('btn-success-line').href = document.querySelector('.line-link').href;
+$('modal-overlay').addEventListener('click',e=>{ if (e.target===$('modal-overlay')) closeModal(); });
+document.addEventListener('keydown',e=>{ if (e.key==='Escape' && $('modal-overlay').classList.contains('active')) closeModal(); });
+window.addEventListener('popstate',readRoute);
+document.addEventListener('visibilitychange',()=>{
+  if (!document.hidden && !$('modal-overlay').classList.contains('active')) {
+    if (monday !== startOfWeek() + week*7*dayMs) days.clear();
+    loadWeek();
+  }
+});
+monday = startOfWeek();
+readRoute();
+loadWeek();
