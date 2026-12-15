@@ -79,22 +79,27 @@ async function loadWeek() {
 
 function renderFilters() {
   $('days').innerHTML = dayIds.map(d =>
-    `<button data-day="${d}" aria-pressed="${days.has(d)}" ${start(d,26)<=Date.now()?'disabled':''}>週${weekdays[d]}<b>${date(d)}</b></button>`).join('');
+    `<button data-day="${d}" aria-pressed="${days.has(d)}" ${start(d,26)<=Date.now()?'disabled':''} aria-label="${dayTitle(d)}">週${weekdays[d]}<b>${String(date(d).split('/')[1]).padStart(2,'0')}</b></button>`).join('');
   const partial = periods.some((_,p)=>{
     const block = times.filter(s=>periodOf(s)===p);
     return block.some(s=>hours.has(s)) && !block.every(s=>hours.has(s));
   });
+  const icons = [
+    '<path d="M2 18h20M5 21h14M6 15a6 6 0 0 1 12 0M12 3v3M3.5 7.5l2 2m13 0 2-2M1 15h2m18 0h2"/>',
+    '<circle cx="12" cy="12" r="5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/>',
+    '<path d="M20.5 15.5A9 9 0 0 1 8.5 3.6a9.2 9.2 0 1 0 12 11.9ZM17 2v6m-3-3h6"/>'
+  ];
   $('periods').innerHTML = periods.map((label,p) => {
     const on = times.filter(s=>periodOf(s)===p).every(s=>hours.has(s));
-    return `<button data-period="${p}" aria-pressed="${on}">${label}<small>${['09–12','12–18','18–23'][p]}</small></button>`;
-  }).join('') + `<button id="more" aria-expanded="${!$('exact').hidden}">${partial ? '已選 '+hours.size+' 個' : '指定時間'} ${$('exact').hidden?'＋':'−'}</button>`;
+    return `<button data-period="${p}" aria-pressed="${on}"><svg viewBox="0 0 24 24" aria-hidden="true">${icons[p]}</svg>${label}<small>${['09–12','12–18','18–23'][p]}</small></button>`;
+  }).join('') + `<button id="more" aria-expanded="${!$('exact').hidden}">${partial ? '已選 '+hours.size+' 個' : '指定時間'}<span aria-hidden="true">${$('exact').hidden?'＋':'−'}</span></button>`;
   $('exact').innerHTML = '<p>勾選方便的開始時間，可複選</p>' + times.map(s=>
     `<button data-time="${s}" aria-pressed="${hours.has(s)}">${time(s)}</button>`).join('');
   $('clear').disabled = !hours.size && !days.size;
 }
 
 function avatar(name) {
-  return `<img class="avatar" alt="" loading="lazy" src="https://weida6610.github.io/coach-cards/photos/${name}_norm.jpg">`;
+  return `<span class="portrait"><img class="avatar" alt="" loading="lazy" src="https://weida6610.github.io/coach-cards/photos/${name}_norm.jpg"></span>`;
 }
 
 function slotButton(name,d,s) {
@@ -136,7 +141,7 @@ function listHtml() {
     <p>可以換個時間，或請教練協調您方便的時段。</p>
     ${week<3?'<button data-next>看下一週</button>':''}<button data-match>留下時間需求</button></div>` : '';
   const suggestions = found.length ? '' : alternatives(now);
-  const summary = found.length ? `<h2 class="summary">${found.length} 位教練有空 <small>點選開始時間即可申請</small></h2>` : '';
+  const summary = found.length ? `<h2 class="summary">${found.length} 位教練可預約 <small>點選時間申請體驗</small></h2>` : '';
   if (mode === 'coach') {
     return summary + empty + suggestions + grouped.map(({name,dates},i)=>{
       const first = dates[0];
@@ -148,7 +153,7 @@ function listHtml() {
   return summary + empty + suggestions + dayIds.map(d=>{
     const rows = found.map(o=>({name:o.name, slots:o.dates.find(a=>a.d===d)?.slots})).filter(o=>o.slots)
       .sort((a,b)=>a.slots[0]-b.slots[0]);
-    return rows.length ? `<section class="group"><h3>${dayTitle(d)} <span>${rows.length} 位教練</span></h3>
+    return rows.length ? `<section class="group"><h3><b>${date(d)}</b>週${weekdays[d]} <span>${rows.length} 位教練</span></h3>
       ${rows.map(o=>row(o.name,d,o.slots,false)).join('')}</section>` : '';
   }).join('');
 }

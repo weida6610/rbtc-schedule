@@ -7,43 +7,47 @@
   <meta name="description" content="RBTC 狂牛體能訓練中心教練體驗課預約行事曆">
   <link rel="canonical" href="https://schedule.rbtctw.com/">
   <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=trial2">
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&amp;family=Noto+Sans+TC:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet">
+  <link rel="preload" href="assets/weight-room.jpg" as="image">
+  <link rel="stylesheet" href="style.css?v=club3">
 </head>
 <body>
 
 <header class="mast">
   <div class="wrap">
-    <div class="brand"><b>RBTC</b> 狂牛體能訓練中心</div>
+    <div class="brand"><img src="assets/club.png" alt="RBTC 狂牛體能訓練中心" width="455" height="160"></div>
     <a class="line-link" href="https://line.me/R/ti/p/@djt6282z" target="_blank" rel="noopener">官方 LINE ↗</a>
     <h1>預約體驗課</h1>
-    <p>每堂 60 分鐘，送出申請後由教練與您確認。</p>
+    <p>每堂 60 分鐘，教練會與您確認上課時間。</p>
   </div>
 </header>
 <main class="wrap" id="widget">
-  <div id="widget-header">
+
     <nav id="modes" aria-label="查看方式">
       <button data-mode="time">依時間找</button>
       <button data-mode="coach">各教練空檔</button>
       <button data-mode="grid">個人課表</button>
     </nav>
+  <div class="picker">
     <div id="week-nav">
       <button class="nav-btn" id="btn-prev" aria-label="上一週">‹</button>
       <span id="week-label"></span>
       <button class="nav-btn" id="btn-next" aria-label="下一週">›</button>
     </div>
-  </div>
   <section id="filters" aria-label="時段篩選">
-    <div class="filter-heading"><strong>哪幾天方便？</strong> 可複選，未選代表不限<button id="clear">清除篩選</button></div>
+    <div class="filter-heading"><strong>選擇日期</strong> 可複選，未選不限<button id="clear">清除篩選</button></div>
     <div id="days"></div>
+    <div class="filter-heading periods-label"><strong>上課時間</strong> 可複選</div>
     <div id="periods" aria-label="上課開始時間"></div>
     <div id="exact" hidden></div>
   </section>
   <nav id="coach-switcher" aria-label="選擇教練" hidden></nav>
   <aside id="need">
-    <div><strong>找不到適合的時間？</strong><p>留下需求，讓教練協調時段。</p></div>
-    <button data-match>請教練幫我安排 →</button>
+    <strong>找不到合適的時間？</strong>
+    <button data-match>請教練協調 <span aria-hidden="true">→</span></button>
   </aside>
+  </div>
+  <div class="timetable">
   <div id="loading" role="status"></div>
   <section id="results" aria-label="可預約時段"></section>
   <section id="personal" hidden>
@@ -70,13 +74,14 @@
   </div>
 
   </section>
+  </div>
 </main>
 
 <!-- ── Modal ── -->
 <div id="modal-overlay">
   <div id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" tabindex="-1">
 
-    <div class="modal-handle"></div>
+
     <div id="modal-header">
       <button class="x" aria-label="關閉" onclick="closeModal()">×</button><div id="modal-title">體驗課預約</div>
       <div id="modal-datetime"></div>
@@ -203,7 +208,7 @@
 
   </div><!-- /modal -->
 </div><!-- /modal-overlay -->
-<script src="coach-router.js?v=trial2"></script>
-<script src="schedule.js?v=trial2"></script>
+<script src="coach-router.js?v=club3"></script>
+<script src="schedule.js?v=club3"></script>
 </body>
 </html>
