@@ -6,13 +6,13 @@
 const TZ = 'Asia/Taipei';
 
 // 每位教練的預設工作時段
-// default: [開始時, 結束時]
+// default 為可申請範圍，regularStart 之前的開始時間需協調。手動班表優先。
 // overrides: { JS_weekday: [開始時, 結束時] }  0=週日, 1=週一 … 6=週六
 // 若當天有全日「休」事件，整天封鎖（Victor 週日除外）
 const COACH_SHIFTS = {
   Victor: { default: [11, 23], overrides: { 0: [9, 12] } }, // 週日 09-12
-  Apo:    { default: [12, 23], overrides: {} },
-  Morgan: { default: [12, 23], overrides: {} },
+  Apo:    { default: [12, 23], regularStart: 14, overrides: {} },
+  Morgan: { default: [12, 23], regularStart: 14, overrides: {} },
   Adam:   { default: [9,  17], overrides: {} },
   Rick:   { default: [12, 21], overrides: {} },
   Verna:  { default: [12, 21], overrides: {} }
@@ -81,7 +81,8 @@ function doGet(e) {
       const monday = weekStart(week);
       for (const name of Object.keys(COACHES)) {
         const data = getCoachEvents(name, week);
-        coaches[name] = data.error || data.weekStart !== monday.getTime() ? null : buildGrid(data);
+        // 舊頁面會拒收含有新代碼的整週課表。
+        coaches[name] = data.error || data.weekStart !== monday.getTime() ? null : buildGrid(data, p.flex === '1');
       }
       result = { weekStart: monday.getTime(), coaches };
     } else if ((!p.action || p.action === 'events') && isCoach(p.coach)) {
@@ -125,7 +126,7 @@ function getCoachEvents(coachName, weekOffset, fresh) {
     sunday.setHours(23, 59, 59, 999);
 
     const weekKey = Utilities.formatDate(monday, TZ, 'yyyyMMdd');
-    const cacheKey = `events:${coachName}:${weekOffset}:${weekKey}`;
+    const cacheKey = `events:v2:${coachName}:${weekOffset}:${weekKey}`;
     let cache = null;
     try {
       cache = CacheService.getScriptCache();
@@ -180,6 +181,7 @@ function getCoachEvents(coachName, weekOffset, fresh) {
 
     // 計算每天班別（由 COACH_SHIFTS 決定，排休日跳過）
     const shifts = {};
+    const flexibleUntil = {};
     for (let di = 0; di < 7; di++) {
       if (dayOffs.includes(di)) continue;
 
@@ -193,6 +195,9 @@ function getCoachEvents(coachName, weekOffset, fresh) {
         : shiftConf.default;
 
       shifts[String(di)] = shiftHours;
+      if (shiftConf.regularStart && !shiftOverrides[di]) {
+        flexibleUntil[di] = shiftConf.regularStart;
+      }
     }
 
     const result = {
@@ -201,7 +206,8 @@ function getCoachEvents(coachName, weekOffset, fresh) {
       weekStart: monday.getTime(),
       events,
       dayOffs,
-      shifts
+      shifts,
+      flexibleUntil
     };
 
     try {
@@ -257,11 +263,11 @@ function parseTimeToHour(hourText, minuteText) {
 
 
 // Weekly grid in Taipei time. Each cell describes a potential 60-minute start.
-// F free, B busy, O off, N outside shift, P past, L daily limit, S too short.
+// F free, T tentative, B busy, O off, N outside shift, P past, L daily limit, S too short.
 const DAY_MS = 86400000;
 const HALF_HOUR = 1800000;
 
-function buildGrid(data) {
+function buildGrid(data, showFlexible = true) {
   const now = Date.now();
   return Array.from({length:7}, (_, day) => {
     const midnight = data.weekStart + day * DAY_MS;
@@ -279,6 +285,7 @@ function buildGrid(data) {
       else if (t <= now) row += 'P';
       else if (full) row += 'L';
       else if (hour + 1 > Math.min(23, shift[1]) || busy(2)) row += 'S';
+      else if (showFlexible && hour < data.flexibleUntil?.[day]) row += 'T';
       else row += 'F';
     }
     return row;
@@ -293,7 +300,9 @@ function checkStart(coach, start) {
   if (week < 0 || week > 3 || start <= Date.now() || !Number.isInteger(slot) || slot < 0 || slot > 26) return 'unavailable';
   const data = getCoachEvents(coach, week, true);
   if (data.error || data.weekStart + day * DAY_MS + (slot + 18) * HALF_HOUR !== start) return 'calendar';
-  return buildGrid(data)[day][slot] === 'F' ? '' : 'unavailable';
+  const state = buildGrid(data)[day][slot];
+  if (state === 'T') return 'flexible';
+  return state === 'F' ? 'regular' : 'unavailable';
 }
 
 function validId(id) {
@@ -319,10 +328,12 @@ function bookingInput(p) {
   return v.phone && v.lineId && v.coach && /^\d{13}$/.test(v.start) ? v : null;
 }
 
-function messageFor(v, id) {
+function messageFor(v, id, flexible) {
   const match = v.action === 'match';
+  const heading = flexible ? '體驗課｜彈性預約待協調' :
+    (match ? '🙋 體驗課｜請協調時段' : '📅 體驗課｜預約申請');
   const lines = [
-    (match ? '🙋 體驗課｜請協調時段' : '📅 體驗課｜預約申請') + ' #' + id.slice(0,8),
+    heading + ' #' + id.slice(0,8),
     '姓名：' + v.name, '電話：' + (v.phone || '未留'), 'LINE：' + (v.lineId || '未留')
   ];
   if (match) {
@@ -383,8 +394,12 @@ function handleBooking(p) {
     if (r.hash !== hash) return {status:'error',code:'conflict'};
     if (r.group === 'unknown' || (r.group === 'sent' && r.coach !== 'failed')) return receipt(p.id, r);
     if (r.group !== 'sent' && v.action === 'book') {
-      const code = checkStart(v.coach, Number(v.start));
-      if (code) return {status:'error',code};
+      const state = checkStart(v.coach, Number(v.start));
+      if (state !== 'regular' && state !== 'flexible') return {status:'error',code:state};
+      r.flexible = state === 'flexible';
+      if (p.flex !== undefined && (p.flex === '1') !== r.flexible) {
+        return {status:'error',code:'shiftChanged'};
+      }
     }
     if (!saved) {
       // Keep only a digest and delivery states. No contact or health data in receipts.
@@ -393,7 +408,7 @@ function handleBooking(p) {
         if (/^trial:[a-f0-9]{32}$/.test(k) && JSON.parse(entries[k]).time < Date.now() - 7 * DAY_MS) props.deleteProperty(k);
       }
     }
-    const text = messageFor(v, p.id);
+    const text = messageFor(v, p.id, r.flexible);
     function deliver(channel, dest) {
       r[channel] = 'unknown';
       props.setProperty(key, JSON.stringify(r));

@@ -832,6 +832,31 @@ details.group[open]{border-color:#b89a66}
 .free-cell,.free-dot{background:#e4f7ee;color:#165450;font-weight:bold}
 button.grid-cell{cursor:pointer}
 button.free-cell:hover{color:white;background:var(--coach-color)}
+.flex-slot, .flex-cell, .flex-dot {
+  background: #fff0cd;
+  color: #694300;
+  border-color: #d3ad65;
+}
+.flex-dot { border: 1px solid #d3ad65; }
+.flex-cell { font-size: 12px; font-weight: 700; }
+.flex-slot small {
+  display: block;
+  margin-top: 3px;
+  font: 600 12px/1.25 "Noto Sans TC", system-ui, sans-serif;
+  letter-spacing: 0;
+}
+@media (hover: hover) {
+  .slot.flex-slot:hover, .flex-cell:hover { background: #805618; color: white; }
+}
+#flex-note {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border-left: 3px solid #bc9154;
+  background: #fff6e2;
+  color: #563c11;
+  font-size: 14px;
+  line-height: 1.7;
+}
 .form-label{display:block;font-size:14px}
 .form-input,.form-select{font-size:16px;background:#f7f9f8}
 .form-hint{font-size:13px}

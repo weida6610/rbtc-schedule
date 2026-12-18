@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&amp;family=Noto+Sans+TC:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet">
   <link rel="preload" href="assets/weight-room.jpg" as="image">
-  <link rel="stylesheet" href="style.css?v=club3">
+  <link rel="stylesheet" href="style.css?v=flex1">
 </head>
 <body>
 
@@ -64,6 +64,7 @@
   <div id="legend">
     <div class="legend-item"><div class="legend-dot busy-dot"></div><span>已有課程</span></div>
     <div class="legend-item"><div class="legend-dot free-dot"></div><span>點擊可預約</span></div>
+    <div class="legend-item" id="flex-legend" hidden><div class="legend-dot flex-dot"></div><span>彈性預約待協調</span></div>
     <div class="legend-item"><div class="legend-dot full-dot"></div><span>今日已滿</span></div>
     <div class="legend-item"><div class="legend-dot short-dot"></div><span>不足 60 分鐘</span></div>
     <div class="legend-item"><div class="legend-dot nonwork-dot"></div><span>非工作時間</span></div>
@@ -90,6 +91,7 @@
     <!-- 預約表單 -->
     <div id="modal-booking">
       <div id="booking-form-inner">
+        <p id="flex-note" hidden></p>
         <div id="match-fields" hidden>
           <label class="form-label" for="preference">希望上課的時間（可填多個） *</label>
           <textarea id="preference" class="form-input" rows="3" maxlength="600" placeholder="例如週二、四晚上 7 點後，週六上午也可以"></textarea>
@@ -209,6 +211,6 @@
   </div><!-- /modal -->
 </div><!-- /modal-overlay -->
 <script src="coach-router.js?v=club3"></script>
-<script src="schedule.js?v=coach-order4"></script>
+<script src="schedule.js?v=flex1"></script>
 </body>
 </html>

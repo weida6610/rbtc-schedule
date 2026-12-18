@@ -15,6 +15,7 @@ const periodOf = slot => slot < 6 ? 0 : slot < 18 ? 1 : 2;
 const indices = n => Array.from({ length:n }, (_, i) => i);
 const dayIds = indices(7);
 const times = indices(27);
+const isBookable = state => state === 'F' || state === 'T';
 const days = new Set(), hours = new Set();
 let week = 0, monday, grids, request = 0, mode, currentCoach;
 let selection, sending = false, lastFocus;
@@ -62,13 +63,13 @@ async function loadWeek() {
   render();
   $('loading').textContent = '正在查詢教練課表…';
   try {
-    const result = await jsonp({action:'availability', week});
+    const result = await jsonp({action:'availability', week, flex:'1'});
     if (id !== request) return;
     if (result.weekStart !== monday || !result.coaches) throw new Error('invalid week');
     grids = {};
     for (const name of names) {
       const rows = result.coaches[name];
-      if (Array.isArray(rows) && rows.length === 7 && rows.every(row => typeof row === 'string' && /^[FBONPLS]{28}$/.test(row))) grids[name] = rows;
+      if (Array.isArray(rows) && rows.length === 7 && rows.every(row => typeof row === 'string' && /^[FTBONPLS]{28}$/.test(row))) grids[name] = rows;
     }
   } catch (_) {
     if (id !== request) return;
@@ -103,7 +104,10 @@ function avatar(name) {
 }
 
 function slotButton(name,d,s) {
-  return `<button class="slot" data-book="${name}" data-d="${d}" data-s="${s}" aria-label="${name} ${dayTitle(d)} ${time(s)} 至 ${time(s+2)}">${time(s)}</button>`;
+  const flexible = grids[name][d][s] === 'T';
+  const label = `${name} ${dayTitle(d)} ${time(s)} 至 ${time(s+2)}`;
+  return `<button class="slot${flexible?' flex-slot':''}" data-book="${name}" data-d="${d}" data-s="${s}"
+    aria-label="${label}${flexible?' 彈性預約待協調':''}">${time(s)}${flexible?'<small>彈性待協調</small>':''}</button>`;
 }
 
 function row(name,d,slots,byCoach) {
@@ -118,7 +122,7 @@ function alternatives(now) {
   for (const d of dayIds) {
     for (const s of times) {
       if (start(d,s) <= now) continue;
-      const name = names.find(n => grids[n]?.[d][s] === 'F');
+      const name = names.find(n => isBookable(grids[n]?.[d][s]));
       if (name) choices.push({name,d,s,score:distance(days,d)*48+distance(hours,s)});
     }
   }
@@ -134,7 +138,7 @@ function listHtml() {
   const now = Date.now();
   const grouped = names.filter(n=>grids[n]).map(name => {
     const dates = dayIds.map(d=>({d, slots:times.filter(s=>selected(days,d) && selected(hours,s) &&
-      grids[name][d][s] === 'F' && start(d,s)>now)})).filter(o=>o.slots.length);
+      isBookable(grids[name][d][s]) && start(d,s)>now)})).filter(o=>o.slots.length);
     return {name,dates};
   });
   const found = grouped.filter(o=>o.dates.length);
@@ -147,8 +151,9 @@ function listHtml() {
   if (mode === 'coach') {
     return summary + empty + suggestions + grouped.map(({name,dates})=>{
       const first = dates[0];
+      const pending = first && grids[name][first.d][first.slots[0]] === 'T';
       return `<details class="group" ${name===found[0]?.name?'open':''}><summary>${avatar(name)}<b>${name}</b>
-        <span>${first ? '最快 ' + dayTitle(first.d) + time(first.slots[0]) : '目前條件下無空檔'}</span></summary>
+        <span>${first ? '最快 ' + dayTitle(first.d) + time(first.slots[0]) + (pending?'（待協調）':'') : '目前條件下無空檔'}</span></summary>
         ${first ? dates.map(o=>row(name,o.d,o.slots,true)).join('') : '<button class="ask" data-match="'+name+'">請協調其他時間 →</button>'}</details>`;
     }).join('');
   }
@@ -162,7 +167,7 @@ function listHtml() {
 function gridHtml() {
   const rows = grids[currentCoach];
   if (!rows) return '';
-  const classes = {F:'free',B:'busy',O:'dayoff',P:'past',S:'short',L:'full',N:'nonwork'};
+  const classes = {F:'free',T:'flex',B:'busy',O:'dayoff',P:'past',S:'short',L:'full',N:'nonwork'};
   let html = '<div class="grid-container"><div class="grid-cell time-header"></div>';
   for (const d of dayIds) html += `<div class="grid-cell day-header">週${weekdays[d]}<br>${date(d)}${rows[d][0]==='O'?'<br>排休':''}</div>`;
   const now = Date.now();
@@ -173,9 +178,15 @@ function gridHtml() {
     for (const d of dayIds) {
       const state = start(d,s)<=now ? 'P' : rows[d][s];
       const style = `class="grid-cell ${classes[state]}-cell ${line}-row"`;
-      if (state === 'F') count++;
-      if (state === 'P' || s===27) html += `<div ${style}></div>`;
-      else html += `<button ${style} ${state==='F'?'data-book':'data-match'}="${currentCoach}" data-d="${d}" data-s="${s}" aria-label="${dayTitle(d)} ${time(s)} ${state==='F'?'預約':'詢問其他安排'}">${state==='F'?'＋':''}</button>`;
+      if (state === 'P' || s===27) {
+        html += `<div ${style}></div>`;
+        continue;
+      }
+      const bookable = isBookable(state);
+      if (bookable) count++;
+      const label = state === 'T' ? '彈性預約待協調' : bookable ? '預約' : '詢問其他安排';
+      const text = state === 'T' ? '彈性' : bookable ? '＋' : '';
+      html += `<button ${style} ${bookable?'data-book':'data-match'}="${currentCoach}" data-d="${d}" data-s="${s}" aria-label="${dayTitle(d)} ${time(s)} ${label}">${text}</button>`;
     }
   }
   return (count ? '' : '<p class="empty">這位教練本週暫無空檔。<button data-mode="time">查看其他教練</button></p>') + html + '</div>';
@@ -195,6 +206,7 @@ function render() {
   $('results').innerHTML = grids && !personal && Object.keys(grids).length ? listHtml() : '';
   $('need').hidden = !personal && Boolean($('results').querySelector('.empty'));
   $('calendar-grid').innerHTML = grids && personal ? gridHtml() : '';
+  $('flex-legend').hidden = !$('calendar-grid').querySelector('.flex-cell');
   if (!grids) return;
   const missing = (personal?[currentCoach]:names).filter(n=>!grids[n]);
   $('loading').innerHTML = missing.length ? (missing.length===names.length?'課表暫時無法載入':missing.join('、') + ' 的課表尚未載入') + '，請稍後再試。<button data-retry>重新載入</button>' : '';
@@ -269,20 +281,25 @@ function openModal(o) {
   if (sending) return;
   lastFocus = document.activeElement;
   const match = Boolean(o.match);
+  const flexible = !match && grids[o.name][o.d][o.s] === 'T';
   const preference = preferenceFor(o);
   if (match && (!selection?.match || selection.prefill !== preference)) $('preference').value = preference;
   if (match) $('preferred').value = o.name;
-  selection = {...o, prefill:preference, start:match ? null : start(o.d,o.s)};
+  selection = {...o, flexible, prefill:preference, start:match ? null : start(o.d,o.s)};
   $('match-fields').hidden = !match;
   document.querySelectorAll('.book-only').forEach(el=>el.hidden = match);
   $('booking-error').textContent = '';
   document.querySelector('.help').hidden = true;
   $('booking-form-inner').style.display = 'block';
   $('booking-success').style.display = 'none';
-  $('modal-title').textContent = match?'請教練幫我安排':'體驗課預約申請';
+  $('modal-title').textContent = flexible ? '彈性預約待協調' : match ? '請教練幫我安排' : '體驗課預約申請';
+  $('flex-note').hidden = !flexible;
+  if (flexible) {
+    $('flex-note').textContent = `${o.name} 教練平常的上班時間為 14:00–23:00。您選的時段比上班時間早，需先與教練協調，雙方確認後才算預約成功。`;
+  }
   $('modal-datetime').textContent = match?'由教練團隊協調，送出後尚未排定課程。':
     o.name+' 教練・'+dayTitle(o.d)+' '+time(o.s)+' – '+time(o.s+2)+(o.name==='Victor'?'・體驗費 NT$1,500，當日購課可折抵':'');
-  $('btn-submit').textContent = match?'送出時間需求':'送出預約申請';
+  $('btn-submit').textContent = flexible ? '送出彈性預約申請' : match ? '送出時間需求' : '送出預約申請';
   $('modal-overlay').classList.add('active');
   $('widget').inert = true;
   document.querySelector('.mast').inert = true;
@@ -309,6 +326,7 @@ function payload() {
   const goals = Array.from(document.querySelectorAll('.goal-chip.selected'),c=>c.dataset.value);
   if (get('goal-other')) goals.push(get('goal-other'));
   return {...common,action:'book',coach:selection.name,start:String(selection.start),
+    flex:selection.flexible?'1':'0',
     injury:get('injury'), injuryDetail:get('injury')==='有'?get('inj-detail'):'',
     strength:get('strength'),exercise:get('exercise'),exDetail:get('exercise')==='有'?get('ex-detail'):'',
     goal:goals.join('、')};
@@ -369,9 +387,10 @@ async function submitBooking() {
       btn.textContent = r.coach==='failed'?'重試教練通知':'重新查詢通知狀態';
       return problem(ref+' 已送達預約群組，教練私訊尚未確認。請透過官方 LINE 確認，無須重填。');
     }
-    if (r?.code==='unavailable') {
+    if (r?.code==='unavailable' || r?.code==='shiftChanged') {
       btn.textContent = '重新確認時段';
       loadWeek();
+      if (r.code==='shiftChanged') return problem('教練的班表已調整，請關閉表單後重新選擇時段。已保留您填寫的資料。');
       return problem('這個時段已無法預約。請關閉表單改選時間，或請教練協調。已保留您填寫的資料。');
     }
     btn.textContent = '再試一次';
@@ -390,7 +409,7 @@ function showSuccess(data) {
   const match = data.action==='match';
   $('booking-form-inner').style.display='none';
   $('booking-success').style.display='block';
-  $('modal-title').textContent = match?'已送出時間需求':'已送出預約申請';
+  $('modal-title').textContent = selection.flexible ? '已送出彈性預約申請' : match ? '已送出時間需求' : '已送出預約申請';
   document.querySelector('.success-title').textContent = match?'教練團隊已收到需求':'教練團隊已收到申請';
   document.querySelector('.success-subtitle').textContent = '申請編號 #' + data.id.slice(0,8);
   $('success-coach-line-card').style.display = match?'none':'block';
@@ -400,7 +419,9 @@ function showSuccess(data) {
     $('success-msg').textContent = '教練會評估能否調整時段，雙方確認後才算預約完成。';
   } else {
     const c = coaches[data.coach];
-    $('success-msg').textContent = '請加入 '+c.label+' 的 LINE，雙方確認時間後才算預約完成。';
+    $('success-msg').textContent = selection.flexible
+      ? `此時段仍待協調。請加入 ${c.label} 的 LINE，雙方確認時間後才算預約完成。`
+      : '請加入 '+c.label+' 的 LINE，雙方確認時間後才算預約完成。';
     $('success-coach-line-name').textContent = c.label;
     $('btn-coach-line').href = c.line.url;
     $('btn-coach-line').textContent = '加入 '+c.label+' LINE';
