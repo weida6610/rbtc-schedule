@@ -64,6 +64,8 @@ h1{font-size:clamp(36px,3.65vw,54px);letter-spacing:.075em;line-height:1.2;font-
 .picker:has(#exact:not([hidden])){position:static}
 #week-nav{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-bottom:13px;border-bottom:1px solid #ffffff33}
 #week-label{font-weight:600;font-size:17px;letter-spacing:.05em;font-variant-numeric:tabular-nums}
+#week-nav:has(#btn-prev[hidden]){justify-content:center}
+#week-nav:has(#btn-prev[hidden]) #week-label{line-height:40px}
 .nav-btn{width:40px;height:40px;font:400 32px/1 Arial;color:var(--gold);display:grid;place-content:center}
 .filter-heading{display:flex;align-items:baseline;gap:9px;color:#aac7c3;font-size:12px;margin:18px 0 12px}
 .filter-heading strong{font-size:15px;font-weight:500;color:#fff;letter-spacing:.05em}
@@ -75,6 +77,7 @@ h1{font-size:clamp(36px,3.65vw,54px);letter-spacing:.075em;line-height:1.2;font-
   padding:8px 0;transition:background .18s;
 }
 #days b{display:block;font:600 24px/1.15 var(--numbers);margin-top:6px}
+#days button:not(:has(b)){min-height:44px;font-size:14px}
 #days button:disabled{opacity:.35;border-color:transparent}
 #periods{grid-template-columns:repeat(3,1fr);gap:9px}
 .periods-label{margin-top:26px}
@@ -129,7 +132,13 @@ details.group[open]{border-color:#b89a66}
 .group summary{padding:16px 0;list-style:none;font-size:18px}
 .group summary::-webkit-details-marker{display:none}
 .group summary:after{content:"＋";margin-left:auto;color:var(--coach-color);font-size:22px}
-.group[open] summary:after{content:"−"}
+details[open] > summary:after{content:"−"}
+.group summary .earliest{margin-left:auto;text-align:right;word-break:keep-all}
+.group > summary:after{margin-left:0}
+.group .coach-week{color:var(--coach-color);font-size:15px;padding:10px 0}
+.later-weeks{border-top:1px solid var(--border)}
+.later-weeks summary{color:var(--coach-color);font-size:15px;font-weight:600;padding:12px 0}
+.week-warning{color:var(--danger);padding:0 0 14px;font-size:14px}
 .group .ask{margin:0 0 18px}
 @media(hover:hover){
   .slot:hover,.empty button:hover,.ask:hover,#need button:hover{background:var(--coach-color);color:white}
